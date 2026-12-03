@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dev-error.txt
+*.tsbuildinfo
+.env
+.env.*
+*.log
+coverage/
