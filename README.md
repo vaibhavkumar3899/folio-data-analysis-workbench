@@ -1,4 +1,5 @@
 # Folio | Data Analysis Workbench
+![CI Status](https://github.com/vaibhavkumar3899/folio-data-analysis-workbench/actions/workflows/ci.yml/badge.svg)
 
 A privacy-focused data analytics platform that converts
 raw datasets into meaningful insights through an
