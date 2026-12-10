@@ -57,12 +57,14 @@ function computeAgg(values: number[], agg: AggregationType): number {
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
 }
 
+const MAX_QUERY_LENGTH = 500;
+
 export function runNaturalQuery(
   rawQuery: string,
   sheet: ParsedSheet,
   profile: DatasetProfile
 ): QueryResult {
-  const q = rawQuery.trim();
+  const q = rawQuery.trim().slice(0, MAX_QUERY_LENGTH);
   if (!q) {
     return {
       understood: false,
@@ -272,7 +274,7 @@ export function runNaturalQuery(
   }
 
   // 5. Dataset-wide fallback queries ("outliers", "missing", "duplicates")
-  if (/\b(outlier|anomal|unusual|spike)\b/i.test(lower)) {
+  if (/\b(outliers?|anomal\w*|unusual|spikes?)\b/i.test(lower)) {
     const outlierRows: Record<string, string | number | null>[] = [];
     for (const col of profile.columns) {
       if (!col.numeric) continue;

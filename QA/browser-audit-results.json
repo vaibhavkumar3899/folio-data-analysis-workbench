@@ -1,0 +1,370 @@
+{
+  "baseUrl": "http://127.0.0.1:55316",
+  "browsersTested": [
+    "Google Chrome",
+    "Microsoft Edge"
+  ],
+  "crossBrowserResults": [
+    {
+      "browser": "Google Chrome",
+      "hasPricing": true,
+      "has404": true,
+      "themeDark": "dark",
+      "themePersisted": "dark",
+      "hasSvg": true,
+      "consoleErrorCount": 0,
+      "pageErrorCount": 0
+    },
+    {
+      "browser": "Microsoft Edge",
+      "hasPricing": true,
+      "has404": true,
+      "themeDark": "dark",
+      "themePersisted": "dark",
+      "hasSvg": true,
+      "consoleErrorCount": 0,
+      "pageErrorCount": 0
+    }
+  ],
+  "responsiveChecks": [
+    {
+      "viewport": "mobile-320",
+      "width": 320,
+      "height": 568,
+      "page": "landing",
+      "scrollWidth": 320,
+      "innerWidth": 320,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "mobile-320",
+      "width": 320,
+      "height": 568,
+      "page": "pricing",
+      "scrollWidth": 320,
+      "innerWidth": 320,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "mobile-320",
+      "width": 320,
+      "height": 568,
+      "page": "ai",
+      "scrollWidth": 323,
+      "innerWidth": 320,
+      "overflowPx": 3
+    },
+    {
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "page": "landing",
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "page": "pricing",
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "mobile-360",
+      "width": 360,
+      "height": 800,
+      "page": "ai",
+      "scrollWidth": 360,
+      "innerWidth": 360,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "iphone-390",
+      "width": 390,
+      "height": 844,
+      "page": "landing",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "iphone-390",
+      "width": 390,
+      "height": 844,
+      "page": "pricing",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "iphone-390",
+      "width": 390,
+      "height": 844,
+      "page": "ai",
+      "scrollWidth": 390,
+      "innerWidth": 390,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "iphone-430",
+      "width": 430,
+      "height": 932,
+      "page": "landing",
+      "scrollWidth": 430,
+      "innerWidth": 430,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "iphone-430",
+      "width": 430,
+      "height": 932,
+      "page": "pricing",
+      "scrollWidth": 430,
+      "innerWidth": 430,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "iphone-430",
+      "width": 430,
+      "height": 932,
+      "page": "ai",
+      "scrollWidth": 430,
+      "innerWidth": 430,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "page": "landing",
+      "scrollWidth": 768,
+      "innerWidth": 768,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "page": "pricing",
+      "scrollWidth": 768,
+      "innerWidth": 768,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "tablet-768",
+      "width": 768,
+      "height": 1024,
+      "page": "ai",
+      "scrollWidth": 768,
+      "innerWidth": 768,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "tablet-1024",
+      "width": 1024,
+      "height": 768,
+      "page": "landing",
+      "scrollWidth": 1024,
+      "innerWidth": 1024,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "tablet-1024",
+      "width": 1024,
+      "height": 768,
+      "page": "pricing",
+      "scrollWidth": 1024,
+      "innerWidth": 1024,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "tablet-1024",
+      "width": 1024,
+      "height": 768,
+      "page": "ai",
+      "scrollWidth": 1024,
+      "innerWidth": 1024,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "laptop-1280",
+      "width": 1280,
+      "height": 720,
+      "page": "landing",
+      "scrollWidth": 1280,
+      "innerWidth": 1280,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "laptop-1280",
+      "width": 1280,
+      "height": 720,
+      "page": "pricing",
+      "scrollWidth": 1280,
+      "innerWidth": 1280,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "laptop-1280",
+      "width": 1280,
+      "height": 720,
+      "page": "ai",
+      "scrollWidth": 1280,
+      "innerWidth": 1280,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "laptop-1366",
+      "width": 1366,
+      "height": 768,
+      "page": "landing",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "laptop-1366",
+      "width": 1366,
+      "height": 768,
+      "page": "pricing",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "laptop-1366",
+      "width": 1366,
+      "height": 768,
+      "page": "ai",
+      "scrollWidth": 1366,
+      "innerWidth": 1366,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "page": "landing",
+      "scrollWidth": 1440,
+      "innerWidth": 1440,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "page": "pricing",
+      "scrollWidth": 1440,
+      "innerWidth": 1440,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-1440",
+      "width": 1440,
+      "height": 900,
+      "page": "ai",
+      "scrollWidth": 1440,
+      "innerWidth": 1440,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-1920",
+      "width": 1920,
+      "height": 1080,
+      "page": "landing",
+      "scrollWidth": 1920,
+      "innerWidth": 1920,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-1920",
+      "width": 1920,
+      "height": 1080,
+      "page": "pricing",
+      "scrollWidth": 1920,
+      "innerWidth": 1920,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-1920",
+      "width": 1920,
+      "height": 1080,
+      "page": "ai",
+      "scrollWidth": 1920,
+      "innerWidth": 1920,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-2560",
+      "width": 2560,
+      "height": 1440,
+      "page": "landing",
+      "scrollWidth": 2560,
+      "innerWidth": 2560,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-2560",
+      "width": 2560,
+      "height": 1440,
+      "page": "pricing",
+      "scrollWidth": 2560,
+      "innerWidth": 2560,
+      "overflowPx": 0
+    },
+    {
+      "viewport": "desktop-2560",
+      "width": 2560,
+      "height": 1440,
+      "page": "ai",
+      "scrollWidth": 2560,
+      "innerWidth": 2560,
+      "overflowPx": 0
+    }
+  ],
+  "axeAccessibility": [
+    {
+      "view": "Landing",
+      "violations": []
+    },
+    {
+      "view": "Pricing",
+      "violations": []
+    },
+    {
+      "view": "Login",
+      "violations": []
+    },
+    {
+      "view": "Signup",
+      "violations": []
+    },
+    {
+      "view": "FolioAI",
+      "violations": []
+    },
+    {
+      "view": "OverviewDashboard",
+      "violations": []
+    }
+  ],
+  "journeys": [
+    {
+      "id": "J1+J6 Free/AI + Network Failure Recovery",
+      "passed": true
+    },
+    {
+      "id": "J2+J3+J4 Paid Sandbox Checkout, Brand & Team",
+      "passed": true
+    },
+    {
+      "id": "J5 Admin Dashboard, Revenue Metrics, AI Analytics & Search",
+      "passed": true
+    }
+  ],
+  "consoleErrors": [],
+  "pageErrors": []
+}

@@ -1,0 +1,14 @@
+Bug ID,Title,Module,Severity,Priority,Status,Retest Status,Affected Files,Evidence Reference
+BUG-001,AI Monthly Query Quota Bypass & Unhandled Cross-User Error on /api/ai/complete,api/router.ts,Critical,P0,Fixed,PASS,api/router.ts,testing/api_and_security_matrix.test.ts
+BUG-002,Missing Business/Enterprise Plan Check on DELETE /api/team/members/:id,api/router.ts,High,P1,Fixed,PASS,api/router.ts,testing/api_and_security_matrix.test.ts
+BUG-003,Oversized JSON Body Destroyed Socket Instead of Returning HTTP 413,api/security.ts,High,P1,Fixed,PASS,api/security.ts,testing/api_and_security_matrix.test.ts
+BUG-004,Hardcoded 100k Row Cap Truncated Business (250k) & Sheet Switch Bypassed Plan Cap,src/engine/parser.ts & src/App.tsx,High,P1,Fixed,PASS,src/engine/parser.ts; src/App.tsx,testing/ingestion_and_exports.test.ts
+BUG-005,Webhook Missing Promo Redemption Increment & One-Time PDF Credits,api/router.ts,High,P1,Fixed,PASS,api/router.ts,testing/api_and_security_matrix.test.ts
+BUG-006,Corrupt XLSX Magic Header Rejection & Empty Worksheet Filtering,src/engine/parser.ts,Medium,P2,Fixed,PASS,src/engine/parser.ts,testing/ingestion_and_exports.test.ts
+BUG-007,URL Routing/404/Back-Forward Theme Persistence Clean Confirm Date Sort Admin Search Coupons & Dead LegalModal,src/components & src/App.tsx,Medium,P2,Fixed,PASS,src/App.tsx; OverviewView.tsx; DataGridView.tsx; AdminDashboard.tsx; FolioAiView.tsx; AiDashboardBuilder.tsx; Pricing.tsx,testing/frontend_interactions.test.ts; browser_audit.mjs
+BUG-008,Same-Origin Custom Port/Domain CORS Rejection Blocking Chrome Preview/Deployments,api/security.ts,High,P1,Fixed,PASS,api/security.ts,testing/api_and_security_matrix.test.ts; browser_audit.mjs
+BUG-009,250k-Row Profiling Intl Date & Parser Object.defineProperty Bottleneck,src/engine/profiler.ts & parser.ts,High,P1,Fixed,PASS,src/engine/profiler.ts; src/engine/parser.ts,QA/scaling-results.json
+BUG-010,Orphan Optimistic User Message & Missing Retry Button on AI Network Abort,src/components/FolioAiView.tsx,Medium,P2,Fixed,PASS,src/components/FolioAiView.tsx,testing/browser_audit.mjs (J1+J6)
+BUG-011,WCAG 2.2 AA Ink Contrast Failures & Undersized Password Toggle Target,src/index.css,Medium,P2,Fixed,PASS,src/index.css,QA/browser-audit-results.json (0 axe violations)
+BUG-012,Horizontal Overflow on 320x568 Landing & Pricing Pages,src/index.css & Pricing.tsx,Medium,P2,Fixed,PASS,src/index.css; src/components/Pricing.tsx,QA/browser-audit-results.json (0px overflow Landing/Pricing)
+BUG-013,Minor 3px Horizontal Subpixel Overflow on 320x568 Folio AI View,src/index.css / FolioAiView.tsx,Low,P3,Open,FAIL,src/index.css,QA/browser-audit-results.json (scrollWidth 323 at 320px)

@@ -1,8 +1,11 @@
 node_modules/
 dist/
+dist-api/
 dev-error.txt
 *.tsbuildinfo
 .env
 .env.*
+!.env.example
+.env.local
 *.log
 coverage/

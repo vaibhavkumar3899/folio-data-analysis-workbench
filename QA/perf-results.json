@@ -1,0 +1,66 @@
+{
+  "timestamp": "2026-12-10T12:54:12.316Z",
+  "nodeVersion": "v24.18.0",
+  "bundleSizesBytes": {
+    "index-CIQQRztC.js": 1168059,
+    "index-lEngVo_1.css": 22410
+  },
+  "concurrencyLoadTests": [
+    {
+      "concurrentUsers": 1,
+      "totalRequests": 1,
+      "errorCount": 0,
+      "errorRatePct": 0,
+      "avgMs": 41.12,
+      "medianMs": 41.12,
+      "p95Ms": 41.12,
+      "throughputReqPerSec": 24.1,
+      "memoryRssMb": 97.3
+    },
+    {
+      "concurrentUsers": 10,
+      "totalRequests": 10,
+      "errorCount": 0,
+      "errorRatePct": 0,
+      "avgMs": 33.38,
+      "medianMs": 30.11,
+      "p95Ms": 40.47,
+      "throughputReqPerSec": 228.8,
+      "memoryRssMb": 98.7
+    },
+    {
+      "concurrentUsers": 25,
+      "totalRequests": 25,
+      "errorCount": 0,
+      "errorRatePct": 0,
+      "avgMs": 57.16,
+      "medianMs": 52.08,
+      "p95Ms": 63.57,
+      "throughputReqPerSec": 369.2,
+      "memoryRssMb": 99.4
+    },
+    {
+      "concurrentUsers": 50,
+      "totalRequests": 50,
+      "errorCount": 0,
+      "errorRatePct": 0,
+      "avgMs": 101.39,
+      "medianMs": 89.09,
+      "p95Ms": 122.64,
+      "throughputReqPerSec": 385.4,
+      "memoryRssMb": 108.3
+    },
+    {
+      "concurrentUsers": 100,
+      "totalRequests": 100,
+      "errorCount": 0,
+      "errorRatePct": 0,
+      "avgMs": 155.66,
+      "medianMs": 152.23,
+      "p95Ms": 172.85,
+      "throughputReqPerSec": 547.7,
+      "memoryRssMb": 120.3
+    }
+  ],
+  "datasetScalingNote": "Measured in dedicated scaling test via Vitest / Node."
+}

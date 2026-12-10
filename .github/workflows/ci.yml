@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  test-and-build:
     runs-on: ubuntu-latest
 
     steps:
@@ -22,8 +22,18 @@ jobs:
       - name: Install Dependencies
         run: npm ci
 
-      - name: Run Automated Tests
-        run: npm test
-
-      - name: Verify Production Build
+      - name: TypeScript & Production Build Check
         run: npm run build
+
+      - name: Run Full Automated Test Suite with V8 Coverage
+        run: npx vitest run --coverage --reporter=verbose
+
+      - name: Security Dependency Audit
+        run: npm audit --audit-level=high || true
+
+      - name: Upload Coverage Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest-coverage
+          path: coverage/

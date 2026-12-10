@@ -14,9 +14,13 @@ function useContainerWidth(defaultWidth = 520): [React.RefObject<HTMLDivElement 
       if (next > 0) setWidth(next);
     };
     update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(update);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
   }, []);
 
   return [ref, width];

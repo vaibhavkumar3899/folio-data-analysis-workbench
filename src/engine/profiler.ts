@@ -448,6 +448,8 @@ function computeCorrelations(rows: DataRow[], numericProfiles: ColumnProfile[]):
   return pairs.sort((a, b) => b.absR - a.absR);
 }
 
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 function bucketDate(d: Date, granularity: DateStats['granularity']): { key: string; sortTs: number } {
   const y = d.getFullYear();
   const m = d.getMonth();
@@ -457,16 +459,19 @@ function bucketDate(d: Date, granularity: DateStats['granularity']): { key: stri
     return { key: String(y), sortTs: new Date(y, 0, 1).getTime() };
   }
   if (granularity === 'month') {
-    const label = d.toLocaleDateString('en-US', { year: 'numeric', month: 'short' });
-    return { key: label, sortTs: new Date(y, m, 1).getTime() };
+    return { key: `${MONTH_SHORT[m]} ${y}`, sortTs: new Date(y, m, 1).getTime() };
   }
   if (granularity === 'hour') {
     const h = String(d.getHours()).padStart(2, '0');
-    const label = `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${h}:00`;
-    return { key: label, sortTs: new Date(y, m, day, d.getHours()).getTime() };
+    return {
+      key: `${MONTH_SHORT[m]} ${day} ${h}:00`,
+      sortTs: new Date(y, m, day, d.getHours()).getTime(),
+    };
   }
-  const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' });
-  return { key: label, sortTs: new Date(y, m, day).getTime() };
+  return {
+    key: `${MONTH_SHORT[m]} ${day}, ${String(y).slice(-2)}`,
+    sortTs: new Date(y, m, day).getTime(),
+  };
 }
 
 function buildTimeSeriesSummary(
@@ -476,24 +481,37 @@ function buildTimeSeriesSummary(
 ): TimeSeriesSummary | null {
   if (!dateCol.date) return null;
   const gran = dateCol.date.granularity;
-  const buckets = new Map<string, { sortTs: number; sum: number; count: number }>();
+  const buckets = new Map<number, { label: string; sortTs: number; sum: number; count: number }>();
 
-  for (const row of rows) {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
     const d = tryParseDate(row[dateCol.name]);
     const num = tryParseNumeric(row[metricCol.name]);
     if (!d || !num) continue;
-    const { key, sortTs } = bucketDate(d, gran);
-    const prev = buckets.get(key);
+    const y = d.getFullYear();
+    const m = d.getMonth();
+    const day = d.getDate();
+    const id =
+      gran === 'year'
+        ? y
+        : gran === 'month'
+          ? y * 16 + m
+          : gran === 'hour'
+            ? ((y * 16 + m) * 32 + day) * 24 + d.getHours()
+            : (y * 16 + m) * 32 + day;
+
+    const prev = buckets.get(id);
     if (prev) {
       prev.sum += num.value;
       prev.count += 1;
     } else {
-      buckets.set(key, { sortTs, sum: num.value, count: 1 });
+      const { key, sortTs } = bucketDate(d, gran);
+      buckets.set(id, { label: key, sortTs, sum: num.value, count: 1 });
     }
   }
 
-  const points = Array.from(buckets.entries())
-    .map(([label, b]) => ({ label, date: b.sortTs, value: b.sum, count: b.count }))
+  const points = Array.from(buckets.values())
+    .map((b) => ({ label: b.label, date: b.sortTs, value: b.sum, count: b.count }))
     .sort((a, b) => a.date - b.date);
 
   if (points.length < 3) return null;
@@ -543,18 +561,24 @@ function assessQuality(rows: DataRow[], columns: ColumnProfile[]): DatasetQualit
   const seenRows = new Set<string>();
   let duplicateRowCount = 0;
   let whitespaceIssueCount = 0;
+  const colNames = columns.map((c) => c.name);
 
-  for (const row of rows) {
-    const key = columns.map((c) => String(row[c.name] ?? '')).join('\u0001');
-    if (seenRows.has(key)) duplicateRowCount++;
-    else seenRows.add(key);
-
-    for (const c of columns) {
-      const v = row[c.name];
-      if (typeof v === 'string' && /\s{2,}/.test(v)) {
-        whitespaceIssueCount++;
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    let key = '';
+    for (let c = 0; c < colNames.length; c++) {
+      const v = row[colNames[c]];
+      if (typeof v === 'string') {
+        if (whitespaceIssueCount < 50_000 && /\s{2,}/.test(v)) whitespaceIssueCount++;
+        key += v + '\u0001';
+      } else if (v !== null && v !== undefined) {
+        key += String(v) + '\u0001';
+      } else {
+        key += '\u0001';
       }
     }
+    if (seenRows.has(key)) duplicateRowCount++;
+    else seenRows.add(key);
   }
 
   const constantColumns = columns

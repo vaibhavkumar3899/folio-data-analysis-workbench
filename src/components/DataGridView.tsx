@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, Search } from 'lucide-react';
 import { sheetToCsv, triggerDownload } from '../engine/exportReport';
 import { formatCellDisplay } from '../engine/formatters';
-import { tryParseNumeric } from '../engine/profiler';
+import { tryParseDate, tryParseNumeric } from '../engine/profiler';
 import type { DatasetProfile, ParsedSheet } from '../engine/types';
 
 interface DataGridViewProps {
@@ -24,6 +24,10 @@ export const DataGridView: React.FC<DataGridViewProps> = ({ sheet, profile, file
     () => new Set(profile.numericColumns),
     [profile.numericColumns]
   );
+  const dateSet = useMemo(
+    () => new Set(profile.dateColumns),
+    [profile.dateColumns]
+  );
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -43,6 +47,7 @@ export const DataGridView: React.FC<DataGridViewProps> = ({ sheet, profile, file
 
     if (sortCol) {
       const isNum = numericSet.has(sortCol);
+      const isDate = dateSet.has(sortCol);
       list.sort((a, b) => {
         const av = a.row[sortCol];
         const bv = b.row[sortCol];
@@ -55,6 +60,10 @@ export const DataGridView: React.FC<DataGridViewProps> = ({ sheet, profile, file
           const na = tryParseNumeric(av)?.value ?? 0;
           const nb = tryParseNumeric(bv)?.value ?? 0;
           cmp = na - nb;
+        } else if (isDate) {
+          const da = tryParseDate(av)?.getTime() ?? 0;
+          const db = tryParseDate(bv)?.getTime() ?? 0;
+          cmp = da - db;
         } else {
           cmp = formatCellDisplay(av).localeCompare(formatCellDisplay(bv));
         }
@@ -63,7 +72,7 @@ export const DataGridView: React.FC<DataGridViewProps> = ({ sheet, profile, file
     }
 
     return list;
-  }, [sheet, search, onlyMissing, sortCol, sortDir, numericSet]);
+  }, [sheet, search, onlyMissing, sortCol, sortDir, numericSet, dateSet]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);

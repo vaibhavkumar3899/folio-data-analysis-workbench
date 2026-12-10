@@ -1,0 +1,18 @@
+Requirement Area,Module / Source Files,Mapped Test Cases,Latest Result Summary,Linked Defects
+REQ-01 Authentication & Session Security,api/security.ts; api/router.ts; Login.tsx; Signup.tsx,TC-001..TC-015; TC-105,13 PASS / 2 NOT IMPLEMENTED (local reset/email verify),BUG-003; BUG-008
+REQ-02 Browser File Ingestion & Plan Boundaries,src/engine/parser.ts; src/App.tsx,TC-016..TC-030,15/15 PASS,BUG-004; BUG-006
+REQ-03 Statistical Profiling & Math Accuracy,src/engine/profiler.ts; src/engine/insights.ts; src/engine/query.ts; src/engine/predictive.ts; src/engine/forecasting.ts,TC-031..TC-041; TC-045,11/11 Executed PASS (TC-045 partial metrics NOT IMPLEMENTED),BUG-009
+REQ-04 Data Cleaning & Interactive Grid,src/engine/cleaning.ts; OverviewView.tsx; DataGridView.tsx; ColumnsView.tsx,TC-042..TC-045,3 PASS / 1 NOT IMPLEMENTED (TC-045 undo/imputation),BUG-007
+REQ-05 Data Visualizations & Charts,src/components/Charts.tsx; ExploreView.tsx,TC-046..TC-050; TC-055,5 PASS / 1 NOT IMPLEMENTED (TC-055 Pie/Box/Bubble),None
+REQ-06 Report Exports (PDF / XLSX / CSV / MD),src/engine/exportPdf.ts; exportExcel.ts; exportReport.ts,TC-051..TC-054,4/4 PASS,None
+REQ-07 Pricing Tiers Billing Cycle & Launch Promos,api/plans.ts; src/engine/entitlements.ts; Pricing.tsx; AccountDashboard.tsx,TC-056..TC-057; TC-066..TC-070,7/7 PASS,BUG-007
+REQ-08 Razorpay Checkout Verify & Webhook Security,api/router.ts; api/store.ts; Pricing.tsx,TC-058..TC-065; TC-075,8 PASS / 1 NOT EXECUTED (live charges),BUG-005
+REQ-09 Multi-Tenant Organizations & Enterprise,api/router.ts; api/store.ts; Pricing.tsx; AccountDashboard.tsx,TC-071..TC-074,4/4 PASS,BUG-002
+REQ-10 Folio AI Agent (17 Tools Privacy & Quotas),api/ai/providers.ts; api/ai/aiStore.ts; src/engine/aiTools.ts; aiAgent.ts; FolioAiView.tsx; AiDashboardBuilder.tsx,TC-076..TC-090,15/15 PASS,BUG-001; BUG-010
+REQ-11 Admin Analytics & Controls,api/router.ts; api/store.ts; api/ai/aiStore.ts; AdminDashboard.tsx,TC-091..TC-094,4/4 PASS,BUG-007
+REQ-12 REST API Matrix & PostgreSQL RLS Schema,api/router.ts; supabase/schema.sql; 002 & 003 migrations,TC-095..TC-096,2/2 PASS (with partial in-memory persistence blocker noted),None
+REQ-13 Performance Concurrency & Scaling (250k Rows),parser.ts; profiler.ts; server.mjs,TC-097..TC-098,2/2 PASS (3.79s 250k rows; 0% err at 100 VUs),BUG-009
+REQ-14 Navigation Routing Themes & Legal Pages,src/App.tsx; SupportAndLegalView.tsx; src/engine/history.ts,TC-100..TC-106; TC-118,8/8 PASS,BUG-007
+REQ-15 WCAG 2.2 AA Cross-Browser & Responsive UI,src/index.css; Pricing.tsx; FolioAiView.tsx,TC-107..TC-114,6 PASS / 1 FAIL (BUG-013) / 1 NOT EXECUTED (TC-110 Firefox/Safari),BUG-011; BUG-012; BUG-013
+REQ-16 End-to-End Customer Journeys,Full Application Stack,TC-115..TC-118,4/4 PASS,BUG-008; BUG-010
+REQ-17 CI/CD Pipeline & Production Build,.github/workflows/ci.yml; package.json,TC-099,1/1 PASS,None
