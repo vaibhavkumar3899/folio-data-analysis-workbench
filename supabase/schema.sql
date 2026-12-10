@@ -9,6 +9,7 @@ create table if not exists public.folio_profiles (
   plan text not null default 'free' check (plan in ('free', 'student', 'pro', 'business', 'enterprise')),
   status text not null default 'active' check (status in ('active', 'suspended')),
   organization_id uuid,
+  one_time_pdf_credits integer not null default 0 check (one_time_pdf_credits >= 0),
   created_at timestamptz not null default now(),
   last_login_at timestamptz
 );
@@ -23,6 +24,8 @@ create table if not exists public.folio_subscription_plans (
   max_file_mb integer not null check (max_file_mb > 0),
   max_rows integer not null check (max_rows > 0),
   pdf_limit_per_month integer,
+  pdf_fair_use_cap integer not null default 3,
+  ai_queries_per_month integer not null default 5,
   team_seats integer not null default 1,
   features jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now()
@@ -49,6 +52,7 @@ create table if not exists public.folio_payment_orders (
   order_id text primary key,
   user_id uuid not null references public.folio_profiles(id) on delete cascade,
   plan_id text not null check (plan_id in ('free', 'student', 'pro', 'business', 'enterprise', 'service')),
+  subtotal_paise integer,
   amount_paise integer not null check (amount_paise > 0),
   currency text not null default 'INR' check (currency = 'INR'),
   provider text not null check (provider in ('razorpay', 'sandbox')),
@@ -248,6 +252,7 @@ create table if not exists public.folio_ai_usage_records (
   user_id uuid not null references public.folio_profiles(id) on delete cascade,
   period_ym text not null,
   queries_count integer not null default 0,
+  daily_queries jsonb not null default '{}'::jsonb,
   prompt_tokens integer not null default 0,
   completion_tokens integer not null default 0,
   cost_inr numeric(10, 4) not null default 0,

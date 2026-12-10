@@ -37,4 +37,30 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('react-dom') || id.includes('node_modules/react/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('@supabase/')) {
+              return 'vendor-supabase';
+            }
+            if (id.includes('lucide-react')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('papaparse')) {
+              return 'vendor-csv';
+            }
+            if (id.includes('xlsx')) {
+              return 'vendor-xlsx';
+            }
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });

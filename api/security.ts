@@ -6,6 +6,11 @@ const scryptAsync = promisify(crypto.scrypt);
 
 const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 
+export function isSigningSecretConfigured(): boolean {
+  const configured = process.env.AUTH_TOKEN_SECRET?.trim();
+  return Boolean(configured && configured.length >= 32);
+}
+
 export function getSigningSecret(): string {
   const configured = process.env.AUTH_TOKEN_SECRET?.trim();
   if (configured && configured.length >= 32) {

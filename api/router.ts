@@ -10,6 +10,7 @@ import {
   getClientIp,
   getSigningSecret,
   isSecureRequest,
+  isSigningSecretConfigured,
   parseCookies,
   rateLimiter,
   readRawBody,
@@ -25,6 +26,7 @@ import {
   verifySessionToken,
 } from './security.js';
 import { aiStore } from './ai/aiStore.js';
+import { DatabasePersistenceError } from './db.js';
 import {
   ALLOWED_AI_TOOLS,
   containsPromptInjection,
@@ -154,11 +156,16 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
 
     // 3. Public plans, services & launch offers catalog
     if (pathname === '/api/billing/plans' && method === 'GET') {
+      const [catalog, offers, aiQueryLimits] = await Promise.all([
+        store.getPlanCatalogAsync(),
+        store.listPromoOffersAsync(false),
+        aiStore.getQueryLimitsAsync(),
+      ]);
       sendJson(res, 200, {
-        plans: Object.values(store.getPlanCatalog()),
+        plans: Object.values(catalog),
         services: store.listServices().filter((s) => s.enabled),
-        offers: store.listPromoOffers(false),
-        aiQueryLimits: aiStore.getQueryLimits(),
+        offers,
+        aiQueryLimits,
         internationalPaymentsEnabled: process.env.ENABLE_INTERNATIONAL_PAYMENTS === 'true',
       });
       return true;
@@ -377,16 +384,18 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     // 7. Current authenticated session + subscription + usage + org
     if (pathname === '/api/auth/me' && method === 'GET') {
       const user = await resolveAuthenticatedUser(req);
-      const planLimits = store.getPlan(user?.plan ?? 'free');
-      const subscription = user ? await store.getSubscriptionForUser(user.id) : null;
-      const usage = user ? await store.getUsage(user.id) : null;
-      const organization =
+      const [planLimits, subscription, usage, organization, aiConfig, freeLimit, aiQuota, aiUsage] = await Promise.all([
+        store.getPlanAsync(user?.plan ?? 'free'),
+        user ? store.getSubscriptionForUser(user.id) : Promise.resolve(null),
+        user ? store.getUsage(user.id) : Promise.resolve(null),
         user && (user.plan === 'business' || user.plan === 'enterprise')
-          ? await store.getOrCreateOrganization(user)
-          : null;
-      const aiConfig = aiStore.getConfig();
-      const aiQuota = user ? aiStore.checkCanRunQuery(user.id, user.plan) : null;
-      const aiUsage = user ? aiStore.getUsage(user.id) : null;
+          ? store.getOrCreateOrganization(user)
+          : Promise.resolve(null),
+        aiStore.getConfigAsync(),
+        aiStore.getLimitForPlanAsync('free'),
+        user ? aiStore.checkCanRunQuery(user.id, user.plan) : Promise.resolve(null),
+        user ? aiStore.getUsage(user.id) : Promise.resolve(null),
+      ]);
       sendJson(res, 200, {
         user,
         limits: planLimits,
@@ -398,8 +407,8 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
           provider: hasExternalKeyForProvider(aiConfig.activeProvider) ? aiConfig.activeProvider : 'deterministic-local',
           model: hasExternalKeyForProvider(aiConfig.activeProvider) ? aiConfig.activeModel : 'folio-agent-v1',
           externalProviderReady: hasExternalKeyForProvider(aiConfig.activeProvider),
-          limit: aiQuota?.limit ?? aiStore.getLimitForPlan('free'),
-          remaining: aiQuota?.remaining ?? aiStore.getLimitForPlan('free'),
+          limit: aiQuota?.limit ?? freeLimit,
+          remaining: aiQuota?.remaining ?? freeLimit,
           used: aiUsage?.queriesCount ?? 0,
           tokensUsed: (aiUsage?.promptTokens ?? 0) + (aiUsage?.completionTokens ?? 0),
         },
@@ -454,14 +463,15 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       const billingCycle: BillingCycle = body.billingCycle === 'annual' ? 'annual' : 'monthly';
       let planId = body.planId as PlanId | undefined;
       if (!planId) {
-        const match = store.listPromoCoupons().find((c) => c.code === code.trim().toUpperCase());
+        const coupons = await store.listPromoCouponsAsync();
+        const match = coupons.find((c) => c.code === code.trim().toUpperCase());
         planId = match?.applicablePlans.find((p) => p === 'student' || p === 'pro' || p === 'business') ?? 'pro';
       }
       if (planId !== 'student' && planId !== 'pro' && planId !== 'business') {
         sendJson(res, 400, { error: 'Promo codes apply to Student, Analyst Pro, or Business plans.' });
         return true;
       }
-      const result = store.validateCoupon(code, planId, billingCycle);
+      const result = await store.validateCoupon(code, planId, billingCycle);
       if (!result.valid) {
         sendJson(res, 400, { error: result.reason || 'Invalid coupon code.' });
         return true;
@@ -485,7 +495,8 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         sendJson(res, 401, { error: 'Sign in to start your 7-day Analyst Pro trial.' });
         return true;
       }
-      const offer = store.listPromoOffers(true).find((o) => o.id === 'offer-pro-trial');
+      const offers = await store.listPromoOffersAsync(true);
+      const offer = offers.find((o) => o.id === 'offer-pro-trial');
       if (offer && !offer.enabled) {
         sendJson(res, 400, { error: 'Free trial offer is currently paused.' });
         return true;
@@ -504,7 +515,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         sendJson(res, 200, {
           user: result.user,
           subscription: result.subscription,
-          limits: store.getPlan('pro'),
+          limits: await store.getPlanAsync('pro'),
         });
       } catch (err) {
         if (err instanceof Error && err.message === 'TRIAL_ALREADY_USED') {
@@ -537,7 +548,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       sendJson(res, 200, {
         user: resCancel.user,
         subscription: resCancel.subscription,
-        limits: store.getPlan(resCancel.user?.plan ?? 'free'),
+        limits: await store.getPlanAsync(resCancel.user?.plan ?? 'free'),
       });
       return true;
     }
@@ -586,7 +597,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       sendJson(res, 200, {
         user: cancelled.user,
         subscription: cancelled.subscription,
-        plan: store.getPlan('free'),
+        plan: await store.getPlanAsync('free'),
       });
       return true;
     }
@@ -642,14 +653,14 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
           return true;
         }
         targetPlanId = planId;
-        const planDef = store.getPlan(planId);
+        const planDef = await store.getPlanAsync(planId);
         subtotalInr = billingCycle === 'annual' ? planDef.annualInr : planDef.monthlyInr;
         finalInr = subtotalInr;
         label = `${planDef.name} (${billingCycle})`;
 
         const promoCodeRaw = typeof body.promoCode === 'string' ? body.promoCode.trim() : '';
         if (promoCodeRaw) {
-          const promoCheck = store.validateCoupon(promoCodeRaw, planId, billingCycle);
+          const promoCheck = await store.validateCoupon(promoCodeRaw, planId, billingCycle);
           if (!promoCheck.valid) {
             sendJson(res, 400, { error: promoCheck.reason || 'Invalid promo code.' });
             return true;
@@ -890,37 +901,13 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         return true;
       }
 
-      const paidOrder = await store.markOrderPaid(orderId, paymentId);
-      if (!paidOrder) {
+      const settled = await store.finalizePaidOrder(orderId, paymentId);
+      if (!settled) {
         sendJson(res, 409, { error: 'Unable to finalize order.' });
         return true;
       }
 
-      store.incrementCouponRedemption(paidOrder.promoCode);
-      const invoice = await store.createInvoiceForOrder(paidOrder);
-
-      let subscription = await store.getSubscriptionForUser(user.id);
-      let updatedUser: PublicUser | null = null;
-
-      if (paidOrder.planId === 'service') {
-        if (paidOrder.serviceId === 'premium-pdf') {
-          updatedUser = await store.updateUser(user.id, {
-            oneTimePdfCredits: user.oneTimePdfCredits + 1,
-          });
-        } else {
-          updatedUser = await store.getUserById(user.id);
-        }
-      } else {
-        const cycle: BillingCycle = paidOrder.billingCycle === 'annual' ? 'annual' : 'monthly';
-        subscription = await store.activatePaidSubscription({
-          userId: user.id,
-          planId: paidOrder.planId,
-          billingCycle: cycle,
-          paymentId,
-        });
-        updatedUser = await store.getUserById(user.id);
-      }
-
+      const { order: paidOrder, invoice, subscription, user: updatedUser } = settled;
       if (!updatedUser) {
         sendJson(res, 404, { error: 'Account record not found.' });
         return true;
@@ -939,7 +926,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       sendJson(res, 200, {
         user: updatedUser,
         subscription,
-        plan: store.getPlan(updatedUser.plan),
+        plan: await store.getPlanAsync(updatedUser.plan),
         invoice,
         orderId,
         paymentId,
@@ -999,25 +986,9 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
             !(await store.isPaymentIdUsed(paymentId)) &&
             entity.amount === order.amountPaise
           ) {
-            const paidOrder = await store.markOrderPaid(orderId, paymentId);
-            if (paidOrder) {
-              store.incrementCouponRedemption(paidOrder.promoCode);
-              await store.createInvoiceForOrder(paidOrder);
-              if (paidOrder.planId === 'service') {
-                if (paidOrder.serviceId === 'premium-pdf') {
-                  const u = await store.getUserById(paidOrder.userId);
-                  if (u) {
-                    await store.updateUser(u.id, { oneTimePdfCredits: u.oneTimePdfCredits + 1 });
-                  }
-                }
-              } else {
-                await store.activatePaidSubscription({
-                  userId: paidOrder.userId,
-                  planId: paidOrder.planId,
-                  billingCycle: paidOrder.billingCycle === 'annual' ? 'annual' : 'monthly',
-                  paymentId,
-                });
-              }
+            const settled = await store.finalizePaidOrder(orderId, paymentId);
+            if (settled) {
+              const paidOrder = settled.order;
               await store.recordAudit({
                 action: 'billing.webhook_captured',
                 actorId: paidOrder.userId,
@@ -1097,7 +1068,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         return true;
       }
       const org = await store.getOrCreateOrganization(user);
-      const members = store.getTeamMembers(org.id);
+      const members = await store.getTeamMembers(org.id);
       sendJson(res, 200, { organization: org, members });
       return true;
     }
@@ -1121,9 +1092,10 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       }
       const org = await store.getOrCreateOrganization(user);
       try {
-        const member = store.addTeamMember(org.id, email, role);
-        sendJson(res, 201, { member, members: store.getTeamMembers(org.id) });
+        const member = await store.addTeamMember(org.id, email, role);
+        sendJson(res, 201, { member, members: await store.getTeamMembers(org.id) });
       } catch (err) {
+        if (err instanceof DatabasePersistenceError) throw err;
         sendJson(res, 400, { error: err instanceof Error ? err.message : 'Unable to add team member.' });
       }
       return true;
@@ -1141,12 +1113,12 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       }
       const org = await store.getOrCreateOrganization(user);
       const memberId = pathname.split('/').pop() || '';
-      const removed = store.removeTeamMember(org.id, memberId);
+      const removed = await store.removeTeamMember(org.id, memberId);
       if (!removed) {
         sendJson(res, 404, { error: 'Team member not found or cannot remove owner.' });
         return true;
       }
-      sendJson(res, 200, { members: store.getTeamMembers(org.id) });
+      sendJson(res, 200, { members: await store.getTeamMembers(org.id) });
       return true;
     }
 
@@ -1164,7 +1136,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       const brandName = sanitizeDisplayName(body.brandName);
       const orgName = sanitizeDisplayName(body.name);
       const org = await store.getOrCreateOrganization(user);
-      const updatedOrg = store.updateOrganizationBrand(org.id, brandName, orgName);
+      const updatedOrg = await store.updateOrganizationBrand(org.id, brandName, orgName);
       sendJson(res, 200, { organization: updatedOrg });
       return true;
     }
@@ -1198,7 +1170,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         return true;
       }
 
-      const enquiry = store.createEnterpriseEnquiry({
+      const enquiry = await store.createEnterpriseEnquiry({
         name,
         companyName,
         businessEmail,
@@ -1223,7 +1195,10 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     // 11b. Folio AI Agent Endpoints
     if (pathname === '/api/ai/status' && method === 'GET') {
       const user = await resolveAuthenticatedUser(req);
-      const cfg = aiStore.getConfig();
+      const [cfg, freeLimit] = await Promise.all([
+        aiStore.getConfigAsync(),
+        aiStore.getLimitForPlanAsync('free'),
+      ]);
       const externalReady = hasExternalKeyForProvider(cfg.activeProvider);
       if (!user) {
         sendJson(res, 200, {
@@ -1232,14 +1207,16 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
           provider: externalReady ? cfg.activeProvider : 'deterministic-local',
           model: externalReady ? cfg.activeModel : 'folio-agent-v1',
           externalProviderReady: externalReady,
-          limit: aiStore.getLimitForPlan('free'),
-          remaining: aiStore.getLimitForPlan('free'),
+          limit: freeLimit,
+          remaining: freeLimit,
           used: 0,
         });
         return true;
       }
-      const quota = aiStore.checkCanRunQuery(user.id, user.plan);
-      const usage = aiStore.getUsage(user.id);
+      const [quota, usage] = await Promise.all([
+        aiStore.checkCanRunQuery(user.id, user.plan),
+        aiStore.getUsage(user.id),
+      ]);
       sendJson(res, 200, {
         authenticated: true,
         enabled: cfg.aiEnabled,
@@ -1268,7 +1245,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         return true;
       }
 
-      const quotaCheck = aiStore.checkCanRunQuery(user.id, user.plan);
+      const quotaCheck = await aiStore.checkCanRunQuery(user.id, user.plan);
       if (!quotaCheck.allowed) {
         sendJson(res, 403, {
           error: quotaCheck.reason || 'AI query quota reached.',
@@ -1287,7 +1264,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       }
 
       if (containsPromptInjection(prompt)) {
-        aiStore.recordQueryUsage({ userId: user.id, promptTokens: 0, completionTokens: 0, costInr: 0, failed: true });
+        await aiStore.recordQueryUsage({ userId: user.id, planId: user.plan, promptTokens: 0, completionTokens: 0, costInr: 0, failed: true });
         await store.recordAudit({
           action: 'ai.prompt_injection_blocked',
           actorId: user.id,
@@ -1311,14 +1288,18 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
 
       let conv;
       try {
-        conv = aiStore.ensureConversation(user.id, conversationId, prompt, datasetName);
-      } catch {
+        conv = await aiStore.ensureConversation(user.id, conversationId, prompt, datasetName);
+      } catch (err) {
+        if (err instanceof DatabasePersistenceError) throw err;
         sendJson(res, 403, { error: 'Forbidden conversation reference.' });
         return true;
       }
 
-      const history = aiStore.getConversationHistory(user.id, conv.id);
-      aiStore.appendMessage({
+      const [history, cfg] = await Promise.all([
+        aiStore.getConversationHistory(user.id, conv.id),
+        aiStore.getConfigAsync(),
+      ]);
+      await aiStore.appendMessage({
         conversationId: conv.id,
         userId: user.id,
         role: 'user',
@@ -1335,13 +1316,12 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         latencyMs: 0,
       });
 
-      const cfg = aiStore.getConfig();
       const planOut = await planAnalyticalWorkflow({
         prompt,
         schema,
         history,
         config: cfg,
-        allowExternalAi,
+        allowExternalAi: cfg.monthlySpendingLimitInr > 0 ? allowExternalAi : false,
       });
 
       if (body.stream === true) {
@@ -1369,7 +1349,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         return true;
       }
 
-      const quotaCheck = aiStore.checkCanRunQuery(user.id, user.plan);
+      const quotaCheck = await aiStore.checkCanRunQuery(user.id, user.plan);
       if (!quotaCheck.allowed) {
         sendJson(res, 403, {
           error: quotaCheck.reason || 'AI query quota reached.',
@@ -1393,13 +1373,20 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
 
       let conv;
       try {
-        conv = aiStore.ensureConversation(user.id, conversationId || undefined, prompt, null);
-      } catch {
+        conv = await aiStore.ensureConversation(user.id, conversationId || undefined, prompt, null);
+      } catch (err) {
+        if (err instanceof DatabasePersistenceError) throw err;
         sendJson(res, 403, { error: 'Forbidden conversation reference.' });
         return true;
       }
 
-      const sanitizedResults = rawResults.slice(0, 6).map((r) => {
+      const sanitizedResults = [] as {
+        tool: string;
+        ok: boolean;
+        summary: string;
+        verifiedData?: Record<string, unknown>;
+      }[];
+      for (const r of rawResults.slice(0, 6)) {
         const rec = (r && typeof r === 'object' ? r : {}) as {
           tool?: unknown;
           ok?: unknown;
@@ -1410,14 +1397,14 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         const rawTool = typeof rec.tool === 'string' ? rec.tool : 'analyze_dataset';
         const toolName = ALLOWED_AI_TOOLS.has(rawTool) ? rawTool : 'analyze_dataset';
         const ok = rec.ok !== false && ALLOWED_AI_TOOLS.has(rawTool);
-        aiStore.recordToolExecution({
+        await aiStore.recordToolExecution({
           userId: user.id,
           conversationId: conv.id,
           toolName,
           outcome: ok ? 'success' : 'blocked',
           durationMs: Math.max(0, Number(rec.durationMs ?? 5)),
         });
-        return {
+        sanitizedResults.push({
           tool: toolName,
           ok,
           summary: typeof rec.summary === 'string' ? rec.summary.slice(0, 600) : '',
@@ -1425,33 +1412,46 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
             rec.verifiedData && typeof rec.verifiedData === 'object'
               ? (rec.verifiedData as Record<string, unknown>)
               : undefined,
-        };
-      });
+        });
+      }
 
-      const cfg = aiStore.getConfig();
+      const cfg = await aiStore.getConfigAsync();
       const explained = await synthesizeVerifiedExplanation({
         prompt,
         toolResults: sanitizedResults,
         config: cfg,
-        allowExternalAi,
+        allowExternalAi: cfg.monthlySpendingLimitInr > 0 ? allowExternalAi : false,
       });
 
       const totalPromptTokens = planTokensIn + explained.promptTokens;
       const totalCompletionTokens = planTokensOut + explained.completionTokens;
       const totalCostInr = Number((planCostInr + explained.costInr).toFixed(4));
 
-      const usage = aiStore.recordQueryUsage({
+      const usageResult = await aiStore.recordQueryUsage({
         userId: user.id,
+        planId: user.plan,
         promptTokens: totalPromptTokens,
         completionTokens: totalCompletionTokens,
         costInr: totalCostInr,
       });
 
+      const limit = await aiStore.getLimitForPlanAsync(user.plan);
+      if (!usageResult.allowed) {
+        sendJson(res, 403, {
+          error: usageResult.reason || 'AI query quota reached.',
+          code: usageResult.code || 'AI_QUOTA_EXCEEDED',
+          remaining: Math.max(0, limit - usageResult.usage.queriesCount),
+          limit,
+        });
+        return true;
+      }
+      const usage = usageResult.usage;
+
       const artifacts = body.artifacts && typeof body.artifacts === 'object'
         ? (body.artifacts as Record<string, unknown>)
         : {};
 
-      const message = aiStore.appendMessage({
+      const message = await aiStore.appendMessage({
         conversationId: conv.id,
         userId: user.id,
         role: 'assistant',
@@ -1468,7 +1468,6 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         latencyMs,
       });
 
-      const limit = aiStore.getLimitForPlan(user.plan);
       const remaining = Math.max(0, limit - usage.queriesCount);
 
       if (body.stream === true) {
@@ -1496,7 +1495,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         sendJson(res, 401, { error: 'Authentication required.' });
         return true;
       }
-      sendJson(res, 200, { conversations: aiStore.listConversations(user.id) });
+      sendJson(res, 200, { conversations: await aiStore.listConversations(user.id) });
       return true;
     }
 
@@ -1507,7 +1506,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         return true;
       }
       const id = pathname.split('/').pop() || '';
-      const deleted = aiStore.deleteConversation(user.id, id);
+      const deleted = await aiStore.deleteConversation(user.id, id);
       if (!deleted) {
         sendJson(res, 404, { error: 'Conversation not found or unauthorized.' });
         return true;
@@ -1522,7 +1521,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         sendJson(res, 401, { error: 'Authentication required.' });
         return true;
       }
-      sendJson(res, 200, { dashboards: aiStore.listDashboards(user.id) });
+      sendJson(res, 200, { dashboards: await aiStore.listDashboards(user.id) });
       return true;
     }
 
@@ -1537,7 +1536,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       const prompt = typeof body.prompt === 'string' ? body.prompt.slice(0, 500) : '';
       const datasetName = sanitizeDisplayName(body.datasetName) || 'dataset';
       const layout = body.layout && typeof body.layout === 'object' ? (body.layout as Record<string, unknown>) : {};
-      const saved = aiStore.saveDashboard(user.id, {
+      const saved = await aiStore.saveDashboard(user.id, {
         id: typeof body.id === 'string' ? body.id : undefined,
         title,
         prompt,
@@ -1555,7 +1554,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         return true;
       }
       const id = pathname.split('/').pop() || '';
-      if (!aiStore.deleteDashboard(user.id, id)) {
+      if (!(await aiStore.deleteDashboard(user.id, id))) {
         sendJson(res, 404, { error: 'Dashboard not found.' });
         return true;
       }
@@ -1569,7 +1568,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         sendJson(res, 401, { error: 'Authentication required.' });
         return true;
       }
-      sendJson(res, 200, { reports: aiStore.listReports(user.id) });
+      sendJson(res, 200, { reports: await aiStore.listReports(user.id) });
       return true;
     }
 
@@ -1583,7 +1582,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       const rawType = body.reportType;
       const reportType =
         rawType === 'pdf' || rawType === 'excel' || rawType === 'markdown' ? rawType : 'ai-summary';
-      const saved = aiStore.saveReport(user.id, {
+      const saved = await aiStore.saveReport(user.id, {
         title: sanitizeDisplayName(body.title) || 'AI Analysis Report',
         reportType,
         datasetName: sanitizeDisplayName(body.datasetName) || 'dataset',
@@ -1615,7 +1614,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
 
       if (pathname === '/api/admin/overview' && method === 'GET') {
         const analytics = await store.getAdminAnalytics();
-        const aiAnalytics = aiStore.getAiAdminAnalytics(
+        const aiAnalytics = await aiStore.getAiAdminAnalytics(
           analytics.users.map((u) => ({ id: u.id, plan: u.plan })),
           analytics.metrics.actualRevenueCollectedInr
         );
@@ -1630,6 +1629,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
             csvFormulaSanitization: true,
             prototypePollutionGuard: true,
             supabaseAdminConfigured: store.isSupabaseAdminConfigured(),
+            authSecretConfigured: isSigningSecretConfigured(),
           },
         });
         return true;
@@ -1637,7 +1637,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
 
       if (pathname === '/api/admin/ai-config' && method === 'PATCH') {
         const body = await readSafeJsonBody(req);
-        const updated = aiStore.updateConfig({
+        const updated = await aiStore.updateConfig({
           activeProvider: typeof body.activeProvider === 'string' ? (body.activeProvider as never) : undefined,
           activeModel: typeof body.activeModel === 'string' ? body.activeModel : undefined,
           aiEnabled: typeof body.aiEnabled === 'boolean' ? body.aiEnabled : undefined,
@@ -1661,11 +1661,12 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
         const body = await readSafeJsonBody(req);
         const planId = body.planId as PlanId;
         const limit = Number(body.limit);
-        if (!planId || !(planId in store.getPlanCatalog()) || !Number.isFinite(limit) || limit < 0) {
+        const catalog = await store.getPlanCatalogAsync();
+        if (!planId || !(planId in catalog) || !Number.isFinite(limit) || limit < 0) {
           sendJson(res, 400, { error: 'Valid planId and non-negative limit required.' });
           return true;
         }
-        const limits = aiStore.setLimitForPlan(planId, limit);
+        const limits = await aiStore.setLimitForPlan(planId, limit);
         await store.recordAudit({
           action: 'admin.ai_limit_updated',
           actorId: actor.id,
@@ -1744,11 +1745,12 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       if (pathname === '/api/admin/plans' && method === 'PATCH') {
         const body = await readSafeJsonBody(req);
         const planId = body.planId as PlanId;
-        if (!planId || !(planId in store.getPlanCatalog())) {
+        const catalog = await store.getPlanCatalogAsync();
+        if (!planId || !(planId in catalog)) {
           sendJson(res, 400, { error: 'Invalid planId.' });
           return true;
         }
-        const updatedPlan = store.updatePlanConfig(planId, {
+        const updatedPlan = await store.updatePlanConfig(planId, {
           monthlyInr: typeof body.monthlyInr === 'number' ? body.monthlyInr : undefined,
           annualInr: typeof body.annualInr === 'number' ? body.annualInr : undefined,
           monthlyUsd: typeof body.monthlyUsd === 'number' ? body.monthlyUsd : undefined,
@@ -1773,7 +1775,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       if (pathname === '/api/admin/offers' && method === 'PATCH') {
         const body = await readSafeJsonBody(req);
         const offerId = typeof body.offerId === 'string' ? body.offerId : '';
-        const updatedOffer = store.updatePromoOffer(offerId, {
+        const updatedOffer = await store.updatePromoOffer(offerId, {
           title: typeof body.title === 'string' ? body.title : undefined,
           promoPriceInr: typeof body.promoPriceInr === 'number' ? body.promoPriceInr : undefined,
           durationMonths: typeof body.durationMonths === 'number' ? body.durationMonths : undefined,
@@ -1820,7 +1822,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
           return true;
         }
 
-        const coupon = store.upsertPromoCoupon({
+        const coupon = await store.upsertPromoCoupon({
           code,
           description,
           applicablePlans,
@@ -1900,7 +1902,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
           sendJson(res, 400, { error: 'Invalid enquiry status.' });
           return true;
         }
-        const updated = store.updateEnterpriseEnquiryStatus(id, status);
+        const updated = await store.updateEnterpriseEnquiryStatus(id, status);
         if (!updated) {
           sendJson(res, 404, { error: 'Enquiry not found.' });
           return true;
@@ -1943,6 +1945,10 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     sendJson(res, 404, { error: 'API endpoint not found.' });
     return true;
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      sendJson(res, err.statusCode, { error: 'Database persistence error. Please try again.' });
+      return true;
+    }
     const statusCode =
       typeof err === 'object' && err !== null && 'statusCode' in err
         ? Number((err as { statusCode: unknown }).statusCode) || 500

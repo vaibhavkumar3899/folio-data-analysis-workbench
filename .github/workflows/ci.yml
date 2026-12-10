@@ -28,7 +28,13 @@ jobs:
       - name: Run Full Automated Test Suite with V8 Coverage
         run: npx vitest run --coverage --reporter=verbose
 
-      - name: Security Dependency Audit
+      - name: Run Isolated PostgreSQL Migration & RPC Tests
+        run: npm run test:pg
+
+      - name: Production Security Dependency Audit
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Full Dependency Audit (Dev + Prod Informational)
         run: npm audit --audit-level=high || true
 
       - name: Upload Coverage Artifacts

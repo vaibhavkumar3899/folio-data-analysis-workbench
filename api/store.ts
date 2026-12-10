@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { aiStore } from './ai/aiStore.js';
+import { assertDbRow, assertDbSuccess, DatabasePersistenceError } from './db.js';
 import {
   DEFAULT_PROMO_COUPONS,
   DEFAULT_PROMO_OFFERS,
@@ -168,8 +170,25 @@ interface ProfileRow {
   plan: PlanId;
   status: UserStatus;
   organization_id: string | null;
+  one_time_pdf_credits?: number | null;
   created_at: string;
   last_login_at: string | null;
+}
+
+interface PlanRow {
+  id: PlanId;
+  name: string;
+  monthly_inr: number;
+  annual_inr: number;
+  monthly_usd: number;
+  annual_usd: number;
+  max_file_mb: number;
+  max_rows: number;
+  pdf_limit_per_month: number | null;
+  pdf_fair_use_cap?: number | null;
+  ai_queries_per_month?: number | null;
+  team_seats: number;
+  features: ServerPlanDefinition['features'] | null;
 }
 
 interface SubscriptionRow {
@@ -195,6 +214,7 @@ interface OrderRow {
   plan_id: PlanId | 'service';
   service_id: string | null;
   billing_cycle: BillingCycle | 'one_time';
+  subtotal_paise?: number | null;
   discount_paise: number;
   amount_paise: number;
   currency: 'INR';
@@ -208,6 +228,88 @@ interface OrderRow {
   failure_reason: string | null;
   created_at: string;
   paid_at: string | null;
+}
+
+interface InvoiceRow {
+  id: string;
+  invoice_number: string;
+  user_id: string;
+  order_id: string;
+  plan_or_service: string;
+  billing_cycle: string;
+  subtotal_paise: number;
+  discount_paise: number;
+  total_paise: number;
+  currency: 'INR';
+  status: 'paid' | 'refunded';
+  issued_at: string;
+}
+
+interface UsageRow {
+  id: string;
+  user_id: string;
+  period_ym: string;
+  pdf_reports_count: number;
+  excel_exports_count: number;
+  cleaning_runs_count: number;
+  updated_at: string;
+}
+
+interface PromoOfferRow {
+  id: string;
+  title: string;
+  plan_id: PlanId | 'service';
+  promo_price_inr: number;
+  regular_price_inr: number;
+  duration_months: number;
+  max_redemptions: number;
+  redemptions_count: number;
+  expires_at: string;
+  terms: string;
+  enabled: boolean;
+}
+
+interface PromoCodeRow {
+  code: string;
+  description: string;
+  applicable_plans: PlanId[];
+  discount_type: 'percent' | 'fixed_inr' | 'override_inr';
+  discount_value: number;
+  max_redemptions: number;
+  redemptions_count: number;
+  expires_at: string;
+  enabled: boolean;
+}
+
+interface OrganizationRow {
+  id: string;
+  name: string;
+  owner_id: string;
+  plan_id: 'business' | 'enterprise';
+  seat_limit: number;
+  brand_name: string | null;
+  created_at: string;
+}
+
+interface TeamMemberRow {
+  id: string;
+  organization_id: string;
+  email: string;
+  role: 'owner' | 'admin' | 'analyst' | 'viewer';
+  status: 'active' | 'invited' | 'removed';
+  created_at: string;
+}
+
+interface EnquiryRow {
+  id: string;
+  name: string;
+  company_name: string;
+  business_email: string;
+  team_size: string;
+  requirements: string;
+  enquiry_type: EnterpriseEnquiry['enquiryType'];
+  status: EnterpriseEnquiry['status'];
+  created_at: string;
 }
 
 interface AuditRow {
@@ -257,43 +359,171 @@ class WorkbenchStore {
     }
   }
 
+  setSupabaseAdminForTests(client: SupabaseClient | null): void {
+    this.supabaseAdmin = client;
+    aiStore.setSupabaseAdmin(client);
+    this.initialized = false;
+    this.bootstrapPromise = null;
+  }
+
   async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
     if (this.bootstrapPromise) return this.bootstrapPromise;
 
     this.bootstrapPromise = (async () => {
-      const url = process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim();
-      const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-      if (url && serviceKey && /^https?:\/\//i.test(url)) {
-        this.supabaseAdmin = createClient(url, serviceKey, {
-          auth: { persistSession: false, autoRefreshToken: false },
-        });
+      if (!this.supabaseAdmin) {
+        const url = process.env.SUPABASE_URL?.trim() || process.env.VITE_SUPABASE_URL?.trim();
+        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+        if (url && serviceKey && /^https?:\/\//i.test(url)) {
+          this.supabaseAdmin = createClient(url, serviceKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+        }
       }
 
-      const adminEmail = process.env.FOLIO_BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
-      const adminPassword = process.env.FOLIO_BOOTSTRAP_ADMIN_PASSWORD;
-      if (adminEmail && adminPassword && adminPassword.length >= 10) {
-        if (!this.userIdByEmail.has(adminEmail)) {
-          await this.createLocalUser({
-            email: adminEmail,
-            name: 'Workspace Admin',
-            password: adminPassword,
-            role: 'admin',
-            plan: 'business',
-          });
+      if (this.supabaseAdmin) {
+        aiStore.setSupabaseAdmin(this.supabaseAdmin);
+        await this.seedAndHydrateCatalog();
+        await aiStore.ensureInitialized();
+      } else {
+        aiStore.setSupabaseAdmin(null);
+        const adminEmail = process.env.FOLIO_BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+        const adminPassword = process.env.FOLIO_BOOTSTRAP_ADMIN_PASSWORD;
+        if (adminEmail && adminPassword && adminPassword.length >= 10) {
+          if (!this.userIdByEmail.has(adminEmail)) {
+            await this.createLocalUser({
+              email: adminEmail,
+              name: 'Workspace Admin',
+              password: adminPassword,
+              role: 'admin',
+              plan: 'business',
+            });
+          }
         }
       }
       this.initialized = true;
     })();
 
-    await this.bootstrapPromise;
+    try {
+      await this.bootstrapPromise;
+    } catch (err) {
+      this.bootstrapPromise = null;
+      throw err;
+    }
+  }
+
+  private async seedAndHydrateCatalog(): Promise<void> {
+    if (!this.supabaseAdmin) return;
+
+    const defaultPlans = Object.values(DEFAULT_SERVER_PLANS).map((p) => ({
+      id: p.id,
+      name: p.name,
+      monthly_inr: p.monthlyInr,
+      annual_inr: p.annualInr,
+      monthly_usd: p.monthlyUsd,
+      annual_usd: p.annualUsd,
+      max_file_mb: p.maxFileMb,
+      max_rows: p.maxRows,
+      pdf_limit_per_month: p.pdfLimitPerMonth,
+      pdf_fair_use_cap: p.pdfFairUseCap,
+      ai_queries_per_month: p.aiQueriesPerMonth,
+      team_seats: p.teamSeats,
+      features: p.features,
+    }));
+    assertDbSuccess(
+      await this.supabaseAdmin
+        .from('folio_subscription_plans')
+        .upsert(defaultPlans, { onConflict: 'id', ignoreDuplicates: true }),
+      'seed folio_subscription_plans'
+    );
+
+    const defaultOffers = DEFAULT_PROMO_OFFERS.map((o) => ({
+      id: o.id,
+      title: o.title,
+      plan_id: o.planId,
+      promo_price_inr: o.promoPriceInr,
+      regular_price_inr: o.regularPriceInr,
+      duration_months: o.durationMonths,
+      max_redemptions: o.maxRedemptions,
+      redemptions_count: o.redemptionsCount,
+      expires_at: o.expiresAt,
+      terms: o.terms,
+      enabled: o.enabled,
+    }));
+    assertDbSuccess(
+      await this.supabaseAdmin
+        .from('folio_promo_offers')
+        .upsert(defaultOffers, { onConflict: 'id', ignoreDuplicates: true }),
+      'seed folio_promo_offers'
+    );
+
+    const defaultCodes = DEFAULT_PROMO_COUPONS.map((c) => ({
+      code: c.code,
+      description: c.description,
+      applicable_plans: c.applicablePlans,
+      discount_type: c.discountType,
+      discount_value: c.discountValue,
+      max_redemptions: c.maxRedemptions,
+      redemptions_count: c.redemptionsCount,
+      expires_at: c.expiresAt,
+      enabled: c.enabled,
+    }));
+    assertDbSuccess(
+      await this.supabaseAdmin
+        .from('folio_promo_codes')
+        .upsert(defaultCodes, { onConflict: 'code', ignoreDuplicates: true }),
+      'seed folio_promo_codes'
+    );
+
+    await Promise.all([
+      this.getPlanCatalogAsync(),
+      this.listPromoOffersAsync(true),
+      this.listPromoCouponsAsync(),
+    ]);
   }
 
   isSupabaseAdminConfigured(): boolean {
     return this.supabaseAdmin !== null;
   }
 
+  /* ---------------------- Plans, Offers & Coupons --------------------- */
+
   getPlanCatalog(): Record<PlanId, ServerPlanDefinition> {
+    return this.plans;
+  }
+
+  async getPlanCatalogAsync(): Promise<Record<PlanId, ServerPlanDefinition>> {
+    if (this.supabaseAdmin) {
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin.from('folio_subscription_plans').select('*'),
+        'read folio_subscription_plans'
+      ) as PlanRow[];
+
+      if (rows.length > 0) {
+        const next = cloneDefaultPlans();
+        for (const r of rows) {
+          if (r.id in next) {
+            const def = next[r.id];
+            next[r.id] = {
+              id: r.id,
+              name: r.name || def.name,
+              monthlyInr: r.monthly_inr,
+              annualInr: r.annual_inr,
+              monthlyUsd: r.monthly_usd,
+              annualUsd: r.annual_usd,
+              maxFileMb: r.max_file_mb,
+              maxRows: r.max_rows,
+              pdfLimitPerMonth: r.pdf_limit_per_month,
+              pdfFairUseCap: r.pdf_fair_use_cap ?? def.pdfFairUseCap,
+              aiQueriesPerMonth: r.ai_queries_per_month ?? def.aiQueriesPerMonth,
+              teamSeats: r.team_seats,
+              features: r.features ? { ...def.features, ...r.features } : def.features,
+            };
+          }
+        }
+        this.plans = next;
+      }
+    }
     return this.plans;
   }
 
@@ -301,10 +531,16 @@ class WorkbenchStore {
     return this.plans[planId] ?? this.plans.free;
   }
 
-  updatePlanConfig(
+  async getPlanAsync(planId: PlanId): Promise<ServerPlanDefinition> {
+    const catalog = await this.getPlanCatalogAsync();
+    return catalog[planId] ?? catalog.free;
+  }
+
+  async updatePlanConfig(
     planId: PlanId,
     patch: Partial<Pick<ServerPlanDefinition, 'monthlyInr' | 'annualInr' | 'monthlyUsd' | 'annualUsd' | 'maxFileMb' | 'maxRows' | 'pdfLimitPerMonth' | 'teamSeats'>>
-  ): ServerPlanDefinition {
+  ): Promise<ServerPlanDefinition> {
+    await this.getPlanCatalogAsync();
     const existing = this.plans[planId];
     if (!existing) throw new Error('Invalid planId');
     if (typeof patch.monthlyInr === 'number' && patch.monthlyInr >= 0) existing.monthlyInr = Math.round(patch.monthlyInr);
@@ -317,6 +553,27 @@ class WorkbenchStore {
       existing.pdfLimitPerMonth = patch.pdfLimitPerMonth;
     }
     if (typeof patch.teamSeats === 'number' && patch.teamSeats >= 1) existing.teamSeats = Math.round(patch.teamSeats);
+
+    if (this.supabaseAdmin) {
+      assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_subscription_plans')
+          .update({
+            monthly_inr: existing.monthlyInr,
+            annual_inr: existing.annualInr,
+            monthly_usd: existing.monthlyUsd,
+            annual_usd: existing.annualUsd,
+            max_file_mb: existing.maxFileMb,
+            max_rows: existing.maxRows,
+            pdf_limit_per_month: existing.pdfLimitPerMonth,
+            team_seats: existing.teamSeats,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', planId),
+        'update folio_subscription_plans'
+      );
+    }
+
     return existing;
   }
 
@@ -328,10 +585,39 @@ class WorkbenchStore {
     return includeDisabled ? this.promoOffers : this.promoOffers.filter((o) => o.enabled);
   }
 
-  updatePromoOffer(
+  async listPromoOffersAsync(includeDisabled = false): Promise<PromoOffer[]> {
+    if (this.supabaseAdmin) {
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin.from('folio_promo_offers').select('*'),
+        'read folio_promo_offers'
+      ) as PromoOfferRow[];
+      if (rows.length > 0) {
+        const orderIndex = new Map(DEFAULT_PROMO_OFFERS.map((o, idx) => [o.id, idx]));
+        this.promoOffers = rows
+          .map((r) => ({
+            id: r.id,
+            title: r.title,
+            planId: r.plan_id,
+            promoPriceInr: r.promo_price_inr,
+            regularPriceInr: r.regular_price_inr,
+            durationMonths: r.duration_months,
+            maxRedemptions: r.max_redemptions,
+            redemptionsCount: r.redemptions_count,
+            expiresAt: r.expires_at,
+            terms: r.terms,
+            enabled: r.enabled,
+          }))
+          .sort((a, b) => (orderIndex.get(a.id) ?? 99) - (orderIndex.get(b.id) ?? 99));
+      }
+    }
+    return this.listPromoOffers(includeDisabled);
+  }
+
+  async updatePromoOffer(
     offerId: string,
     patch: Partial<Pick<PromoOffer, 'promoPriceInr' | 'durationMonths' | 'maxRedemptions' | 'expiresAt' | 'terms' | 'enabled' | 'title'>>
-  ): PromoOffer | null {
+  ): Promise<PromoOffer | null> {
+    await this.listPromoOffersAsync(true);
     const offer = this.promoOffers.find((o) => o.id === offerId);
     if (!offer) return null;
     if (typeof patch.title === 'string' && patch.title.trim()) offer.title = patch.title.trim().slice(0, 120);
@@ -341,6 +627,26 @@ class WorkbenchStore {
     if (typeof patch.expiresAt === 'string' && !Number.isNaN(Date.parse(patch.expiresAt))) offer.expiresAt = patch.expiresAt;
     if (typeof patch.terms === 'string' && patch.terms.trim()) offer.terms = patch.terms.trim().slice(0, 400);
     if (typeof patch.enabled === 'boolean') offer.enabled = patch.enabled;
+
+    if (this.supabaseAdmin) {
+      assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_promo_offers')
+          .update({
+            title: offer.title,
+            promo_price_inr: offer.promoPriceInr,
+            duration_months: offer.durationMonths,
+            max_redemptions: offer.maxRedemptions,
+            expires_at: offer.expiresAt,
+            terms: offer.terms,
+            enabled: offer.enabled,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', offerId),
+        'update folio_promo_offers'
+      );
+    }
+
     return offer;
   }
 
@@ -348,7 +654,31 @@ class WorkbenchStore {
     return Array.from(this.promoCoupons.values());
   }
 
-  upsertPromoCoupon(coupon: PromoCoupon): PromoCoupon {
+  async listPromoCouponsAsync(): Promise<PromoCoupon[]> {
+    if (this.supabaseAdmin) {
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin.from('folio_promo_codes').select('*'),
+        'read folio_promo_codes'
+      ) as PromoCodeRow[];
+      this.promoCoupons.clear();
+      for (const r of rows) {
+        this.promoCoupons.set(r.code.toUpperCase(), {
+          code: r.code.toUpperCase(),
+          description: r.description,
+          applicablePlans: Array.isArray(r.applicable_plans) ? r.applicable_plans : [],
+          discountType: r.discount_type,
+          discountValue: r.discount_value,
+          maxRedemptions: r.max_redemptions,
+          redemptionsCount: r.redemptions_count,
+          expiresAt: r.expires_at,
+          enabled: r.enabled,
+        });
+      }
+    }
+    return this.listPromoCoupons();
+  }
+
+  async upsertPromoCoupon(coupon: PromoCoupon): Promise<PromoCoupon> {
     const code = coupon.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
     if (!code) throw new Error('Coupon code is required.');
     const clean: PromoCoupon = {
@@ -356,18 +686,43 @@ class WorkbenchStore {
       code,
       applicablePlans: coupon.applicablePlans.filter((p) => p in this.plans),
     };
+
+    if (this.supabaseAdmin) {
+      assertDbSuccess(
+        await this.supabaseAdmin.from('folio_promo_codes').upsert({
+          code: clean.code,
+          description: clean.description,
+          applicable_plans: clean.applicablePlans,
+          discount_type: clean.discountType,
+          discount_value: clean.discountValue,
+          max_redemptions: clean.maxRedemptions,
+          redemptions_count: clean.redemptionsCount,
+          expires_at: clean.expiresAt,
+          enabled: clean.enabled,
+        }),
+        'upsert folio_promo_codes'
+      );
+    }
+
     this.promoCoupons.set(code, clean);
     return clean;
   }
 
-  validateCoupon(rawCode: string, planId: PlanId, billingCycle: BillingCycle): {
+  async validateCoupon(
+    rawCode: string,
+    planId: PlanId,
+    billingCycle: BillingCycle
+  ): Promise<{
     valid: boolean;
     coupon?: PromoCoupon;
     discountInr: number;
     finalInr: number;
     subtotalInr: number;
     reason?: string;
-  } {
+  }> {
+    if (this.supabaseAdmin) {
+      await Promise.all([this.getPlanCatalogAsync(), this.listPromoCouponsAsync()]);
+    }
     const plan = this.getPlan(planId);
     const subtotalInr = billingCycle === 'annual' ? plan.annualInr : plan.monthlyInr;
     const code = rawCode.trim().toUpperCase();
@@ -406,20 +761,33 @@ class WorkbenchStore {
     };
   }
 
-  incrementCouponRedemption(code: string | null | undefined): void {
+  async incrementCouponRedemption(code: string | null | undefined): Promise<void> {
     if (!code) return;
-    const coupon = this.promoCoupons.get(code.trim().toUpperCase());
-    if (coupon) {
+    const upper = code.trim().toUpperCase();
+
+    if (this.supabaseAdmin) {
+      assertDbSuccess(
+        await this.supabaseAdmin.rpc('folio_redeem_promo_coupon', { p_code: upper }),
+        'rpc folio_redeem_promo_coupon'
+      );
+      await Promise.all([this.listPromoCouponsAsync(), this.listPromoOffersAsync(true)]);
+      return;
+    }
+
+    const coupon = this.promoCoupons.get(upper);
+    if (coupon && coupon.redemptionsCount < coupon.maxRedemptions) {
       coupon.redemptionsCount += 1;
     }
-    if (code.toUpperCase() === 'STUDENT49') {
+    if (upper === 'STUDENT49') {
       const offer = this.promoOffers.find((o) => o.id === 'offer-student-launch');
-      if (offer) offer.redemptionsCount += 1;
-    } else if (code.toUpperCase() === 'PRO199') {
+      if (offer && offer.redemptionsCount < offer.maxRedemptions) offer.redemptionsCount += 1;
+    } else if (upper === 'PRO199') {
       const offer = this.promoOffers.find((o) => o.id === 'offer-pro-launch');
-      if (offer) offer.redemptionsCount += 1;
+      if (offer && offer.redemptionsCount < offer.maxRedemptions) offer.redemptionsCount += 1;
     }
   }
+
+  /* ---------------------- User Profiles & Auth ------------------------ */
 
   toPublicUser(user: StoredUser): PublicUser {
     return {
@@ -446,7 +814,7 @@ class WorkbenchStore {
       plan: validPlan,
       status: row.status === 'suspended' ? 'suspended' : 'active',
       organizationId: row.organization_id ?? null,
-      oneTimePdfCredits: 0,
+      oneTimePdfCredits: Math.max(0, Number(row.one_time_pdf_credits ?? 0)),
       createdAt: row.created_at,
       lastLoginAt: row.last_login_at,
     };
@@ -478,7 +846,10 @@ class WorkbenchStore {
       planId: row.plan_id,
       serviceId: row.service_id,
       billingCycle: row.billing_cycle || 'monthly',
-      subtotalPaise: row.amount_paise + (row.discount_paise || 0),
+      subtotalPaise:
+        typeof row.subtotal_paise === 'number'
+          ? row.subtotal_paise
+          : row.amount_paise + (row.discount_paise || 0),
       discountPaise: row.discount_paise || 0,
       amountPaise: row.amount_paise,
       currency: 'INR',
@@ -492,6 +863,60 @@ class WorkbenchStore {
       failureReason: row.failure_reason,
       createdAt: row.created_at,
       paidAt: row.paid_at ?? undefined,
+    };
+  }
+
+  private rowToInvoice(row: InvoiceRow): InvoiceRecord {
+    return {
+      id: row.id,
+      invoiceNumber: row.invoice_number,
+      userId: row.user_id,
+      orderId: row.order_id,
+      planOrService: row.plan_or_service,
+      billingCycle: row.billing_cycle,
+      subtotalPaise: row.subtotal_paise,
+      discountPaise: row.discount_paise,
+      totalPaise: row.total_paise,
+      currency: 'INR',
+      status: row.status,
+      issuedAt: row.issued_at,
+    };
+  }
+
+  private rowToOrganization(row: OrganizationRow): OrganizationRecord {
+    return {
+      id: row.id,
+      name: row.name,
+      ownerId: row.owner_id,
+      planId: row.plan_id,
+      seatLimit: row.seat_limit,
+      brandName: row.brand_name || row.name,
+      createdAt: row.created_at,
+    };
+  }
+
+  private rowToTeamMember(row: TeamMemberRow): TeamMemberRecord {
+    return {
+      id: row.id,
+      organizationId: row.organization_id,
+      email: row.email,
+      role: row.role,
+      status: row.status,
+      createdAt: row.created_at,
+    };
+  }
+
+  private rowToEnquiry(row: EnquiryRow): EnterpriseEnquiry {
+    return {
+      id: row.id,
+      name: row.name,
+      companyName: row.company_name,
+      businessEmail: row.business_email,
+      teamSize: row.team_size,
+      requirements: row.requirements,
+      enquiryType: row.enquiry_type,
+      status: row.status,
+      createdAt: row.created_at,
     };
   }
 
@@ -559,43 +984,49 @@ class WorkbenchStore {
     await this.ensureInitialized();
     if (!this.supabaseAdmin) return null;
 
-    try {
-      const { data, error } = await this.supabaseAdmin.auth.getUser(token);
-      if (error || !data?.user || !data.user.email) return null;
-      const sbUser = data.user;
-      const email = data.user.email.toLowerCase();
+    const { data, error } = await this.supabaseAdmin.auth.getUser(token);
+    if (error || !data?.user || !data.user.email) return null;
 
-      const appRole: UserRole = sbUser.app_metadata?.role === 'admin' ? 'admin' : 'analyst';
-      const appPlanRaw = sbUser.app_metadata?.plan as PlanId | undefined;
-      const appPlan: PlanId = appPlanRaw && appPlanRaw in this.plans ? appPlanRaw : 'free';
-      const displayName =
-        typeof sbUser.user_metadata?.full_name === 'string'
-          ? sbUser.user_metadata.full_name.slice(0, 80)
-          : email.split('@')[0];
-      const nowIso = new Date().toISOString();
+    const sbUser = data.user;
+    const email = data.user.email.toLowerCase();
+    const appRole: UserRole = sbUser.app_metadata?.role === 'admin' ? 'admin' : 'analyst';
+    const appPlanRaw = sbUser.app_metadata?.plan as PlanId | undefined;
+    const appPlan: PlanId = appPlanRaw && appPlanRaw in this.plans ? appPlanRaw : 'free';
+    const displayName =
+      typeof sbUser.user_metadata?.full_name === 'string'
+        ? sbUser.user_metadata.full_name.slice(0, 80)
+        : email.split('@')[0];
+    const nowIso = new Date().toISOString();
 
-      const { data: existingRow } = await this.supabaseAdmin
+    const existingRow = assertDbSuccess(
+      await this.supabaseAdmin
         .from('folio_profiles')
         .select('*')
         .eq('id', sbUser.id)
-        .maybeSingle<ProfileRow>();
+        .maybeSingle<ProfileRow>(),
+      'read folio_profiles'
+    );
 
-      if (existingRow) {
-        const effectiveRole: UserRole = appRole === 'admin' ? 'admin' : existingRow.role;
+    if (existingRow) {
+      const effectiveRole: UserRole = appRole === 'admin' ? 'admin' : existingRow.role;
+      assertDbSuccess(
         await this.supabaseAdmin
           .from('folio_profiles')
           .update({ last_login_at: nowIso, role: effectiveRole })
-          .eq('id', sbUser.id);
-        const pub = this.rowToPublicUser({
-          ...existingRow,
-          role: effectiveRole,
-          last_login_at: nowIso,
-        });
-        if (pub.status === 'suspended') return null;
-        return await this.reconcileSubscriptionExpiry(pub);
-      }
+          .eq('id', sbUser.id),
+        'update folio_profiles last_login_at'
+      );
+      const pub = this.rowToPublicUser({
+        ...existingRow,
+        role: effectiveRole,
+        last_login_at: nowIso,
+      });
+      if (pub.status === 'suspended') return null;
+      return await this.reconcileSubscriptionExpiry(pub);
+    }
 
-      const { data: insertedRow } = await this.supabaseAdmin
+    const insertedRow = assertDbRow(
+      await this.supabaseAdmin
         .from('folio_profiles')
         .insert({
           id: sbUser.id,
@@ -604,40 +1035,34 @@ class WorkbenchStore {
           role: appRole,
           plan: appPlan,
           status: 'active',
+          one_time_pdf_credits: 0,
           created_at: sbUser.created_at || nowIso,
           last_login_at: nowIso,
         })
         .select('*')
-        .maybeSingle<ProfileRow>();
+        .single<ProfileRow>(),
+      'insert folio_profiles'
+    );
 
-      if (insertedRow) {
-        return this.rowToPublicUser(insertedRow);
-      }
+    // Ensure baseline subscription row exists in PostgreSQL
+    await this.saveSubscription({
+      id: crypto.randomUUID(),
+      userId: insertedRow.id,
+      planId: insertedRow.plan,
+      billingCycle: 'forever',
+      status: 'active',
+      startDate: nowIso,
+      expiryDate: null,
+      nextBillingDate: null,
+      paymentId: null,
+      gatewaySubscriptionId: null,
+      trialStatus: 'none',
+      cancellationStatus: 'none',
+      autoRenew: false,
+      updatedAt: nowIso,
+    });
 
-      let existingId = this.userIdByEmail.get(email);
-      let record = existingId ? this.usersById.get(existingId) : undefined;
-      if (!record) {
-        record = {
-          id: sbUser.id,
-          email,
-          name: displayName,
-          role: appRole,
-          plan: appPlan,
-          status: 'active',
-          organizationId: null,
-          oneTimePdfCredits: 0,
-          passwordHash: '',
-          createdAt: sbUser.created_at || nowIso,
-          lastLoginAt: nowIso,
-        };
-        this.usersById.set(record.id, record);
-        this.userIdByEmail.set(email, record.id);
-      }
-      if (record.status === 'suspended') return null;
-      return await this.reconcileSubscriptionExpiry(this.toPublicUser(record));
-    } catch {
-      return null;
-    }
+    return this.rowToPublicUser(insertedRow);
   }
 
   async reconcileSubscriptionExpiry(user: PublicUser): Promise<PublicUser> {
@@ -659,17 +1084,21 @@ class WorkbenchStore {
 
   async getUserById(id: string): Promise<PublicUser | null> {
     await this.ensureInitialized();
+    if (this.supabaseAdmin) {
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_profiles')
+          .select('*')
+          .eq('id', id)
+          .maybeSingle<ProfileRow>(),
+        'getUserById folio_profiles'
+      );
+      if (data) return await this.reconcileSubscriptionExpiry(this.rowToPublicUser(data));
+      return null;
+    }
+
     const local = this.usersById.get(id);
     if (local) return await this.reconcileSubscriptionExpiry(this.toPublicUser(local));
-
-    if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_profiles')
-        .select('*')
-        .eq('id', id)
-        .maybeSingle<ProfileRow>();
-      if (data) return await this.reconcileSubscriptionExpiry(this.rowToPublicUser(data));
-    }
     return null;
   }
 
@@ -690,6 +1119,39 @@ class WorkbenchStore {
     patch: { role?: UserRole; plan?: PlanId; status?: UserStatus; organizationId?: string | null; oneTimePdfCredits?: number }
   ): Promise<PublicUser | null> {
     await this.ensureInitialized();
+
+    if (this.supabaseAdmin) {
+      const dbPatch: Record<string, string | number | null> = {};
+      if (patch.role) dbPatch.role = patch.role;
+      if (patch.plan) dbPatch.plan = patch.plan;
+      if (patch.status) dbPatch.status = patch.status;
+      if (patch.organizationId !== undefined) dbPatch.organization_id = patch.organizationId;
+      if (typeof patch.oneTimePdfCredits === 'number') {
+        dbPatch.one_time_pdf_credits = Math.max(0, Math.round(patch.oneTimePdfCredits));
+      }
+
+      if (Object.keys(dbPatch).length === 0) {
+        return this.getUserById(targetUserId);
+      }
+
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_profiles')
+          .update(dbPatch)
+          .eq('id', targetUserId)
+          .select('*')
+          .maybeSingle<ProfileRow>(),
+        'update folio_profiles'
+      );
+
+      if (patch.role && data) {
+        await this.supabaseAdmin.auth.admin
+          .updateUserById(targetUserId, { app_metadata: { role: patch.role } })
+          .catch(() => {});
+      }
+      return data ? this.rowToPublicUser(data) : null;
+    }
+
     const local = this.usersById.get(targetUserId);
     if (local) {
       if (patch.role) local.role = patch.role;
@@ -697,62 +1159,68 @@ class WorkbenchStore {
       if (patch.status) local.status = patch.status;
       if (patch.organizationId !== undefined) local.organizationId = patch.organizationId;
       if (typeof patch.oneTimePdfCredits === 'number') local.oneTimePdfCredits = Math.max(0, patch.oneTimePdfCredits);
+      return this.toPublicUser(local);
     }
 
+    return null;
+  }
+
+  async addOneTimePdfCredit(userId: string, delta = 1): Promise<number> {
+    await this.ensureInitialized();
     if (this.supabaseAdmin) {
-      const dbPatch: Record<string, string | null> = {};
-      if (patch.role) dbPatch.role = patch.role;
-      if (patch.plan) dbPatch.plan = patch.plan;
-      if (patch.status) dbPatch.status = patch.status;
-      if (patch.organizationId !== undefined) dbPatch.organization_id = patch.organizationId;
-
-      if (Object.keys(dbPatch).length > 0) {
-        const { data } = await this.supabaseAdmin
-          .from('folio_profiles')
-          .update(dbPatch)
-          .eq('id', targetUserId)
-          .select('*')
-          .maybeSingle<ProfileRow>();
-
-        if (patch.role) {
-          await this.supabaseAdmin.auth.admin
-            .updateUserById(targetUserId, { app_metadata: { role: patch.role } })
-            .catch(() => {});
-        }
-        if (data) return this.rowToPublicUser(data);
-      }
+      const credits = assertDbSuccess(
+        await this.supabaseAdmin.rpc('folio_add_pdf_credit', {
+          p_user_id: userId,
+          p_delta: Math.round(delta),
+        }),
+        'rpc folio_add_pdf_credit'
+      );
+      return Number(credits ?? 0);
     }
 
-    return local ? this.toPublicUser(local) : null;
+    const local = this.usersById.get(userId);
+    if (!local) throw new Error('USER_NOT_FOUND');
+    local.oneTimePdfCredits = Math.max(0, local.oneTimePdfCredits + Math.round(delta));
+    return local.oneTimePdfCredits;
   }
 
   async deleteUserAccount(userId: string): Promise<boolean> {
     await this.ensureInitialized();
+
+    if (this.supabaseAdmin) {
+      const deleted = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_profiles')
+          .delete()
+          .eq('id', userId)
+          .select('id'),
+        'delete folio_profiles'
+      ) as { id: string }[];
+      await this.supabaseAdmin.auth.admin.deleteUser(userId).catch(() => {});
+      return deleted.length > 0;
+    }
+
     const local = this.usersById.get(userId);
     if (local) {
       this.userIdByEmail.delete(local.email);
       this.usersById.delete(userId);
     }
     this.subscriptionsByUser.delete(userId);
-
-    if (this.supabaseAdmin) {
-      await this.supabaseAdmin.from('folio_profiles').delete().eq('id', userId).then(() => {}, () => {});
-      await this.supabaseAdmin.auth.admin.deleteUser(userId).catch(() => {});
-    }
-    return Boolean(local || this.supabaseAdmin);
+    return Boolean(local);
   }
 
   async listPublicUsers(): Promise<PublicUser[]> {
     await this.ensureInitialized();
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_profiles')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(250);
-      if (data && Array.isArray(data)) {
-        return (data as ProfileRow[]).map((r) => this.rowToPublicUser(r));
-      }
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_profiles')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(250),
+        'list folio_profiles'
+      ) as ProfileRow[];
+      return data.map((r) => this.rowToPublicUser(r));
     }
     return Array.from(this.usersById.values())
       .map((u) => this.toPublicUser(u))
@@ -762,49 +1230,52 @@ class WorkbenchStore {
   /* ---------------------- Subscriptions & Trials ---------------------- */
 
   async getSubscriptionForUser(userId: string): Promise<SubscriptionRecord | null> {
-    const local = this.subscriptionsByUser.get(userId);
-    if (local) return local;
-
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_subscriptions')
-        .select('*')
-        .eq('user_id', userId)
-        .order('updated_at', { ascending: false })
-        .limit(1)
-        .maybeSingle<SubscriptionRow>();
-      if (data) {
-        const sub = this.rowToSubscription(data);
-        this.subscriptionsByUser.set(userId, sub);
-        return sub;
-      }
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_subscriptions')
+          .select('*')
+          .eq('user_id', userId)
+          .order('updated_at', { ascending: false })
+          .limit(1)
+          .maybeSingle<SubscriptionRow>(),
+        'read folio_subscriptions'
+      );
+      return data ? this.rowToSubscription(data) : null;
     }
-    return null;
+
+    return this.subscriptionsByUser.get(userId) ?? null;
   }
 
   async saveSubscription(sub: SubscriptionRecord): Promise<SubscriptionRecord> {
-    this.subscriptionsByUser.set(sub.userId, sub);
     if (this.supabaseAdmin) {
-      await this.supabaseAdmin
-        .from('folio_subscriptions')
-        .upsert({
-          id: sub.id,
-          user_id: sub.userId,
-          plan_id: sub.planId,
-          billing_cycle: sub.billingCycle,
-          status: sub.status,
-          start_date: sub.startDate,
-          expiry_date: sub.expiryDate,
-          next_billing_date: sub.nextBillingDate,
-          payment_id: sub.paymentId,
-          gateway_subscription_id: sub.gatewaySubscriptionId,
-          trial_status: sub.trialStatus,
-          cancellation_status: sub.cancellationStatus,
-          auto_renew: sub.autoRenew,
-          updated_at: sub.updatedAt,
-        })
-        .then(() => {}, () => {});
+      const saved = assertDbRow(
+        await this.supabaseAdmin
+          .from('folio_subscriptions')
+          .upsert({
+            id: sub.id,
+            user_id: sub.userId,
+            plan_id: sub.planId,
+            billing_cycle: sub.billingCycle,
+            status: sub.status,
+            start_date: sub.startDate,
+            expiry_date: sub.expiryDate,
+            next_billing_date: sub.nextBillingDate,
+            payment_id: sub.paymentId,
+            gateway_subscription_id: sub.gatewaySubscriptionId,
+            trial_status: sub.trialStatus,
+            cancellation_status: sub.cancellationStatus,
+            auto_renew: sub.autoRenew,
+            updated_at: sub.updatedAt,
+          })
+          .select('*')
+          .single<SubscriptionRow>(),
+        'upsert folio_subscriptions'
+      );
+      return this.rowToSubscription(saved);
     }
+
+    this.subscriptionsByUser.set(sub.userId, sub);
     return sub;
   }
 
@@ -837,9 +1308,9 @@ class WorkbenchStore {
       updatedAt: now.toISOString(),
     };
 
-    await this.saveSubscription(sub);
+    const saved = await this.saveSubscription(sub);
     await this.updateUser(input.userId, { plan: input.planId });
-    return sub;
+    return saved;
   }
 
   async startProFreeTrial(userId: string): Promise<{ subscription: SubscriptionRecord; user: PublicUser }> {
@@ -867,10 +1338,10 @@ class WorkbenchStore {
       updatedAt: now.toISOString(),
     };
 
-    await this.saveSubscription(sub);
+    const saved = await this.saveSubscription(sub);
     const updatedUser = await this.updateUser(userId, { plan: 'pro' });
     if (!updatedUser) throw new Error('USER_NOT_FOUND');
-    return { subscription: sub, user: updatedUser };
+    return { subscription: saved, user: updatedUser };
   }
 
   async cancelSubscription(userId: string, immediate = false): Promise<{ subscription: SubscriptionRecord | null; user: PublicUser | null }> {
@@ -890,18 +1361,18 @@ class WorkbenchStore {
       existing.expiryDate = nowIso;
       if (existing.trialStatus === 'active') existing.trialStatus = 'expired';
       existing.updatedAt = nowIso;
-      await this.saveSubscription(existing);
+      const saved = await this.saveSubscription(existing);
       const updated = await this.updateUser(userId, { plan: 'free' });
-      return { subscription: existing, user: updated };
+      return { subscription: saved, user: updated };
     }
 
     existing.cancellationStatus = 'cancel_at_period_end';
     existing.autoRenew = false;
     existing.nextBillingDate = null;
     existing.updatedAt = nowIso;
-    await this.saveSubscription(existing);
+    const saved = await this.saveSubscription(existing);
     const user = await this.getUserById(userId);
-    return { subscription: existing, user };
+    return { subscription: saved, user };
   }
 
   async renewSubscription(userId: string, paymentId: string): Promise<SubscriptionRecord | null> {
@@ -921,21 +1392,22 @@ class WorkbenchStore {
     existing.expiryDate = nextExpiry;
     existing.nextBillingDate = nextExpiry;
     existing.updatedAt = new Date().toISOString();
-    await this.saveSubscription(existing);
+    const saved = await this.saveSubscription(existing);
     await this.updateUser(userId, { plan: existing.planId });
-    return existing;
+    return saved;
   }
 
   async listAllSubscriptions(): Promise<SubscriptionRecord[]> {
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_subscriptions')
-        .select('*')
-        .order('updated_at', { ascending: false })
-        .limit(500);
-      if (data && Array.isArray(data)) {
-        return (data as SubscriptionRow[]).map((r) => this.rowToSubscription(r));
-      }
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_subscriptions')
+          .select('*')
+          .order('updated_at', { ascending: false })
+          .limit(500),
+        'list folio_subscriptions'
+      ) as SubscriptionRow[];
+      return data.map((r) => this.rowToSubscription(r));
     }
     return Array.from(this.subscriptionsByUser.values());
   }
@@ -943,129 +1415,267 @@ class WorkbenchStore {
   /* ---------------------- Orders, Invoices & Refunds ------------------ */
 
   async createPaymentOrder(order: PaymentOrderRecord): Promise<PaymentOrderRecord> {
+    if (this.supabaseAdmin) {
+      const row = assertDbRow(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .insert({
+            order_id: order.orderId,
+            user_id: order.userId,
+            plan_id: order.planId,
+            service_id: order.serviceId ?? null,
+            billing_cycle: order.billingCycle,
+            subtotal_paise: order.subtotalPaise,
+            discount_paise: order.discountPaise,
+            amount_paise: order.amountPaise,
+            currency: order.currency,
+            promo_code: order.promoCode ?? null,
+            provider: order.provider,
+            status: order.status,
+            refund_status: order.refundStatus,
+            refund_amount_paise: order.refundAmountPaise,
+            created_at: order.createdAt,
+          })
+          .select('*')
+          .single<OrderRow>(),
+        'insert folio_payment_orders'
+      );
+      return this.rowToOrder(row);
+    }
+
     this.paymentOrders.set(order.orderId, order);
     if (this.paymentOrders.size > 5000) {
       const oldestKey = this.paymentOrders.keys().next().value;
       if (oldestKey) this.paymentOrders.delete(oldestKey);
     }
-
-    if (this.supabaseAdmin) {
-      await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .insert({
-          order_id: order.orderId,
-          user_id: order.userId,
-          plan_id: order.planId,
-          service_id: order.serviceId ?? null,
-          billing_cycle: order.billingCycle,
-          discount_paise: order.discountPaise,
-          amount_paise: order.amountPaise,
-          currency: order.currency,
-          promo_code: order.promoCode ?? null,
-          provider: order.provider,
-          status: order.status,
-          refund_status: order.refundStatus,
-          refund_amount_paise: order.refundAmountPaise,
-          created_at: order.createdAt,
-        })
-        .then(() => {}, () => {});
-    }
     return order;
   }
 
   async getPaymentOrder(orderId: string): Promise<PaymentOrderRecord | null> {
-    const local = this.paymentOrders.get(orderId);
-    if (local) return local;
-
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .select('*')
-        .eq('order_id', orderId)
-        .maybeSingle<OrderRow>();
-      if (data) return this.rowToOrder(data);
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .select('*')
+          .eq('order_id', orderId)
+          .maybeSingle<OrderRow>(),
+        'read folio_payment_orders'
+      );
+      return data ? this.rowToOrder(data) : null;
     }
-    return null;
+
+    return this.paymentOrders.get(orderId) ?? null;
   }
 
   async isPaymentIdUsed(paymentId: string): Promise<boolean> {
-    if (this.usedPaymentIds.has(paymentId)) return true;
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .select('order_id')
-        .eq('payment_id', paymentId)
-        .maybeSingle();
-      if (data) return true;
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .select('order_id')
+          .eq('payment_id', paymentId)
+          .in('status', ['paid', 'refunded'])
+          .maybeSingle(),
+        'check isPaymentIdUsed'
+      );
+      return Boolean(data);
     }
-    return false;
+
+    return this.usedPaymentIds.has(paymentId);
   }
 
   async markOrderAuthorized(orderId: string, paymentId: string): Promise<PaymentOrderRecord | null> {
+    if (this.supabaseAdmin) {
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .update({ status: 'authorized', payment_id: paymentId })
+          .eq('order_id', orderId)
+          .neq('status', 'paid')
+          .select('*')
+          .maybeSingle<OrderRow>(),
+        'authorize folio_payment_orders'
+      );
+      return data ? this.rowToOrder(data) : null;
+    }
+
     const order = await this.getPaymentOrder(orderId);
     if (!order || order.status === 'paid') return null;
     order.status = 'authorized';
     order.paymentId = paymentId;
     this.paymentOrders.set(orderId, order);
-
-    if (this.supabaseAdmin) {
-      await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .update({ status: 'authorized', payment_id: paymentId })
-        .eq('order_id', orderId)
-        .neq('status', 'paid');
-    }
     return order;
   }
 
   async markOrderFailed(orderId: string, reason: string): Promise<PaymentOrderRecord | null> {
+    const cleanReason = reason.slice(0, 240);
+    if (this.supabaseAdmin) {
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .update({ status: 'failed', failure_reason: cleanReason })
+          .eq('order_id', orderId)
+          .neq('status', 'paid')
+          .select('*')
+          .maybeSingle<OrderRow>(),
+        'fail folio_payment_orders'
+      );
+      return data ? this.rowToOrder(data) : null;
+    }
+
     const order = await this.getPaymentOrder(orderId);
     if (!order || order.status === 'paid') return null;
     order.status = 'failed';
-    order.failureReason = reason.slice(0, 240);
+    order.failureReason = cleanReason;
     this.paymentOrders.set(orderId, order);
-    if (this.supabaseAdmin) {
-      await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .update({ status: 'failed', failure_reason: order.failureReason })
-        .eq('order_id', orderId);
-    }
     return order;
   }
 
   async markOrderPaid(orderId: string, paymentId: string, subscriptionId?: string | null): Promise<PaymentOrderRecord | null> {
-    const order = await this.getPaymentOrder(orderId);
-    if (!order || order.status === 'paid' || (await this.isPaymentIdUsed(paymentId))) {
+    const paidAt = new Date().toISOString();
+
+    if (this.supabaseAdmin) {
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin.rpc('folio_mark_order_paid_atomic', {
+          p_order_id: orderId,
+          p_payment_id: paymentId,
+          p_paid_at: paidAt,
+          p_subscription_id: subscriptionId ?? null,
+        }),
+        'rpc folio_mark_order_paid_atomic'
+      ) as OrderRow[];
+
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      return row ? this.rowToOrder(row) : null;
+    }
+
+    const order = this.paymentOrders.get(orderId);
+    if (!order || order.status === 'paid' || this.usedPaymentIds.has(paymentId)) {
       return null;
     }
-    const paidAt = new Date().toISOString();
     order.status = 'paid';
     order.paymentId = paymentId;
     order.paidAt = paidAt;
     order.subscriptionId = subscriptionId ?? order.subscriptionId ?? null;
     this.paymentOrders.set(orderId, order);
     this.usedPaymentIds.add(paymentId);
+    return order;
+  }
+
+  /**
+   * Single-transaction ACID payment settlement: atomically finalizes order,
+   * redeems coupon, generates invoice, and activates subscription or grants
+   * one-time PDF credits. Returns null if the order or paymentId was already processed.
+   */
+  async finalizePaidOrder(
+    orderId: string,
+    paymentId: string
+  ): Promise<{
+    order: PaymentOrderRecord;
+    invoice: InvoiceRecord;
+    subscription: SubscriptionRecord | null;
+    user: PublicUser | null;
+  } | null> {
+    const paidAt = new Date().toISOString();
 
     if (this.supabaseAdmin) {
-      const { data, error } = await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .update({
-          status: 'paid',
-          payment_id: paymentId,
-          paid_at: paidAt,
-          subscription_id: order.subscriptionId,
-        })
-        .eq('order_id', orderId)
-        .neq('status', 'paid')
-        .select('*')
-        .maybeSingle<OrderRow>();
-      if (error || !data) {
-        return null;
+      const preOrder = await this.getPaymentOrder(orderId);
+      if (!preOrder) return null;
+      await this.getPlanCatalogAsync();
+
+      const label =
+        preOrder.planId === 'service'
+          ? (this.services.find((s) => s.id === preOrder.serviceId)?.name ?? 'Folio Add-on Service')
+          : `Folio ${this.getPlan(preOrder.planId).name} Plan`;
+      const durationDays = preOrder.billingCycle === 'annual' ? 365 : 30;
+
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin.rpc('folio_finalize_paid_order', {
+          p_order_id: orderId,
+          p_payment_id: paymentId,
+          p_paid_at: paidAt,
+          p_plan_or_service: label,
+          p_duration_days: durationDays,
+        }),
+        'rpc folio_finalize_paid_order'
+      ) as {
+        finalized: boolean;
+        order_id: string;
+        user_id: string;
+        plan_id: PlanId | 'service';
+        service_id: string | null;
+        billing_cycle: BillingCycle | 'one_time';
+        subtotal_paise: number;
+        discount_paise: number;
+        amount_paise: number;
+        promo_code: string | null;
+        payment_id: string;
+        paid_at: string;
+        subscription_id: string | null;
+        invoice_id: string;
+        invoice_number: string;
+      }[];
+
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row || !row.finalized) return null;
+
+      if (row.promo_code) {
+        await Promise.all([this.listPromoCouponsAsync(), this.listPromoOffersAsync(true)]);
       }
-      return this.rowToOrder(data);
+
+      const [subscription, user] = await Promise.all([
+        this.getSubscriptionForUser(row.user_id),
+        this.getUserById(row.user_id),
+      ]);
+
+      const order: PaymentOrderRecord = {
+        ...preOrder,
+        status: 'paid',
+        paymentId: row.payment_id,
+        paidAt: row.paid_at,
+        subscriptionId: row.subscription_id,
+      };
+      const invoice: InvoiceRecord = {
+        id: row.invoice_id,
+        invoiceNumber: row.invoice_number,
+        userId: row.user_id,
+        orderId: row.order_id,
+        planOrService: label,
+        billingCycle: row.billing_cycle,
+        subtotalPaise: row.subtotal_paise,
+        discountPaise: row.discount_paise,
+        totalPaise: row.amount_paise,
+        currency: 'INR',
+        status: 'paid',
+        issuedAt: row.paid_at,
+      };
+
+      return { order, invoice, subscription, user };
     }
 
-    return order;
+    const paidOrder = await this.markOrderPaid(orderId, paymentId);
+    if (!paidOrder) return null;
+
+    await this.incrementCouponRedemption(paidOrder.promoCode);
+    const invoice = await this.createInvoiceForOrder(paidOrder);
+
+    let subscription = await this.getSubscriptionForUser(paidOrder.userId);
+    if (paidOrder.planId === 'service') {
+      if (paidOrder.serviceId === 'premium-pdf') {
+        await this.addOneTimePdfCredit(paidOrder.userId, 1);
+      }
+    } else {
+      const cycle: BillingCycle = paidOrder.billingCycle === 'annual' ? 'annual' : 'monthly';
+      subscription = await this.activatePaidSubscription({
+        userId: paidOrder.userId,
+        planId: paidOrder.planId,
+        billingCycle: cycle,
+        paymentId,
+      });
+    }
+
+    const user = await this.getUserById(paidOrder.userId);
+    return { order: paidOrder, invoice, subscription, user };
   }
 
   async markOrderRefunded(orderId: string, refundAmountPaise?: number): Promise<PaymentOrderRecord | null> {
@@ -1075,6 +1685,29 @@ class WorkbenchStore {
       ? Math.min(order.amountPaise, refundAmountPaise)
       : order.amountPaise;
 
+    if (this.supabaseAdmin) {
+      const updatedOrder = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .update({ status: 'refunded', refund_status: 'processed', refund_amount_paise: amt })
+          .eq('order_id', orderId)
+          .eq('status', 'paid')
+          .select('*')
+          .maybeSingle<OrderRow>(),
+        'refund folio_payment_orders'
+      );
+      if (!updatedOrder) return null;
+
+      assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_invoices')
+          .update({ status: 'refunded' })
+          .eq('order_id', orderId),
+        'refund folio_invoices'
+      );
+      return this.rowToOrder(updatedOrder);
+    }
+
     order.status = 'refunded';
     order.refundStatus = 'processed';
     order.refundAmountPaise = amt;
@@ -1082,21 +1715,75 @@ class WorkbenchStore {
 
     const inv = this.invoicesByOrder.get(orderId);
     if (inv) inv.status = 'refunded';
-
-    if (this.supabaseAdmin) {
-      await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .update({ status: 'refunded', refund_status: 'processed', refund_amount_paise: amt })
-        .eq('order_id', orderId);
-      await this.supabaseAdmin
-        .from('folio_invoices')
-        .update({ status: 'refunded' })
-        .eq('order_id', orderId);
-    }
     return order;
   }
 
   async createInvoiceForOrder(order: PaymentOrderRecord): Promise<InvoiceRecord> {
+    if (this.supabaseAdmin) {
+      const existing = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_invoices')
+          .select('*')
+          .eq('order_id', order.orderId)
+          .maybeSingle<InvoiceRow>(),
+        'check existing folio_invoices'
+      );
+      if (existing) return this.rowToInvoice(existing);
+
+      const invoiceNumber = assertDbSuccess(
+        await this.supabaseAdmin.rpc('folio_next_invoice_number', {
+          p_order_id: order.orderId,
+        }),
+        'rpc folio_next_invoice_number'
+      );
+
+      await this.getPlanCatalogAsync();
+      const label =
+        order.planId === 'service'
+          ? (this.services.find((s) => s.id === order.serviceId)?.name ?? 'Folio Add-on Service')
+          : `Folio ${this.getPlan(order.planId).name} Plan`;
+
+      const { data, error } = await this.supabaseAdmin
+        .from('folio_invoices')
+        .insert({
+          id: crypto.randomUUID(),
+          invoice_number: String(invoiceNumber),
+          user_id: order.userId,
+          order_id: order.orderId,
+          plan_or_service: label,
+          billing_cycle: order.billingCycle,
+          subtotal_paise: order.subtotalPaise,
+          discount_paise: order.discountPaise,
+          total_paise: order.amountPaise,
+          currency: 'INR',
+          status: order.status === 'refunded' ? 'refunded' : 'paid',
+          issued_at: order.paidAt || new Date().toISOString(),
+        })
+        .select('*')
+        .maybeSingle<InvoiceRow>();
+
+      if (error) {
+        // Unique conflict due to concurrent webhook + verify race -> return existing
+        if (error.code === '23505') {
+          const raced = assertDbRow(
+            await this.supabaseAdmin
+              .from('folio_invoices')
+              .select('*')
+              .eq('order_id', order.orderId)
+              .single<InvoiceRow>(),
+            're-read folio_invoices after conflict'
+          );
+          return this.rowToInvoice(raced);
+        }
+        throw new DatabasePersistenceError('insert folio_invoices', error.message);
+      }
+
+      if (!data) {
+        throw new DatabasePersistenceError('insert folio_invoices', 'No invoice row returned');
+      }
+      return this.rowToInvoice(data);
+    }
+
     const existing = this.invoicesByOrder.get(order.orderId);
     if (existing) return existing;
 
@@ -1122,41 +1809,21 @@ class WorkbenchStore {
       issuedAt: order.paidAt || new Date().toISOString(),
     };
     this.invoicesByOrder.set(order.orderId, invoice);
-
-    if (this.supabaseAdmin) {
-      await this.supabaseAdmin
-        .from('folio_invoices')
-        .insert({
-          id: invoice.id,
-          invoice_number: invoice.invoiceNumber,
-          user_id: invoice.userId,
-          order_id: invoice.orderId,
-          plan_or_service: invoice.planOrService,
-          billing_cycle: invoice.billingCycle,
-          subtotal_paise: invoice.subtotalPaise,
-          discount_paise: invoice.discountPaise,
-          total_paise: invoice.totalPaise,
-          currency: invoice.currency,
-          status: invoice.status,
-          issued_at: invoice.issuedAt,
-        })
-        .then(() => {}, () => {});
-    }
-
     return invoice;
   }
 
   async listOrdersForUser(userId: string): Promise<PaymentOrderRecord[]> {
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(100);
-      if (data && Array.isArray(data)) {
-        return (data as OrderRow[]).map((r) => this.rowToOrder(r));
-      }
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        'list user folio_payment_orders'
+      ) as OrderRow[];
+      return data.map((r) => this.rowToOrder(r));
     }
     return Array.from(this.paymentOrders.values())
       .filter((o) => o.userId === userId)
@@ -1165,25 +1832,51 @@ class WorkbenchStore {
 
   async listAllOrders(): Promise<PaymentOrderRecord[]> {
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_payment_orders')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(500);
-      if (data && Array.isArray(data)) {
-        return (data as OrderRow[]).map((r) => this.rowToOrder(r));
-      }
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_payment_orders')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(500),
+        'list all folio_payment_orders'
+      ) as OrderRow[];
+      return data.map((r) => this.rowToOrder(r));
     }
     return Array.from(this.paymentOrders.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   async listInvoicesForUser(userId: string): Promise<InvoiceRecord[]> {
+    if (this.supabaseAdmin) {
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_invoices')
+          .select('*')
+          .eq('user_id', userId)
+          .order('issued_at', { ascending: false })
+          .limit(100),
+        'list user folio_invoices'
+      ) as InvoiceRow[];
+      return data.map((r) => this.rowToInvoice(r));
+    }
+
     return Array.from(this.invoicesByOrder.values())
       .filter((i) => i.userId === userId)
       .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
   }
 
   async getInvoiceById(invoiceId: string): Promise<InvoiceRecord | null> {
+    if (this.supabaseAdmin) {
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_invoices')
+          .select('*')
+          .eq('id', invoiceId)
+          .maybeSingle<InvoiceRow>(),
+        'read folio_invoices by id'
+      );
+      return data ? this.rowToInvoice(data) : null;
+    }
+
     for (const inv of this.invoicesByOrder.values()) {
       if (inv.id === invoiceId) return inv;
     }
@@ -1193,6 +1886,36 @@ class WorkbenchStore {
   /* ---------------------- Usage Tracking ------------------------------ */
 
   async getUsage(userId: string, periodYm = currentPeriodYm()): Promise<UsageRecord> {
+    if (this.supabaseAdmin) {
+      const row = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_usage_tracking')
+          .select('*')
+          .eq('user_id', userId)
+          .eq('period_ym', periodYm)
+          .maybeSingle<UsageRow>(),
+        'read folio_usage_tracking'
+      );
+      if (row) {
+        return {
+          userId: row.user_id,
+          periodYm: row.period_ym,
+          pdfReportsCount: row.pdf_reports_count,
+          excelExportsCount: row.excel_exports_count,
+          cleaningRunsCount: row.cleaning_runs_count,
+          updatedAt: row.updated_at,
+        };
+      }
+      return {
+        userId,
+        periodYm,
+        pdfReportsCount: 0,
+        excelExportsCount: 0,
+        cleaningRunsCount: 0,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
     const key = `${userId}:${periodYm}`;
     const local = this.usageByKey.get(key);
     if (local) return local;
@@ -1218,11 +1941,46 @@ class WorkbenchStore {
       return { allowed: false, usage: await this.getUsage(userId), reason: 'Account not found.' };
     }
 
-    const plan = this.getPlan(user.plan);
-    const usage = await this.getUsage(userId);
+    const plan = await this.getPlanAsync(user.plan);
+    const periodYm = currentPeriodYm();
+    const cap = plan.pdfLimitPerMonth ?? plan.pdfFairUseCap;
 
+    if (this.supabaseAdmin) {
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin.rpc('folio_consume_usage', {
+          p_user_id: userId,
+          p_period_ym: periodYm,
+          p_kind: kind,
+          p_pdf_cap: cap,
+          p_allow_excel: Boolean(plan.features.excelReportExport),
+          p_allow_cleaning: Boolean(plan.features.autoDataCleaning),
+        }),
+        'rpc folio_consume_usage'
+      );
+
+      const row = Array.isArray(rows) ? rows[0] : rows;
+      if (!row) {
+        throw new DatabasePersistenceError('rpc folio_consume_usage', 'Empty RPC response');
+      }
+
+      const usage: UsageRecord = {
+        userId,
+        periodYm,
+        pdfReportsCount: Number(row.pdf_reports_count ?? 0),
+        excelExportsCount: Number(row.excel_exports_count ?? 0),
+        cleaningRunsCount: Number(row.cleaning_runs_count ?? 0),
+        updatedAt: String(row.updated_at || new Date().toISOString()),
+      };
+      return {
+        allowed: Boolean(row.allowed),
+        usedCredit: Boolean(row.used_credit),
+        reason: row.reason || undefined,
+        usage,
+      };
+    }
+
+    const usage = await this.getUsage(userId, periodYm);
     if (kind === 'pdf') {
-      const cap = plan.pdfLimitPerMonth ?? plan.pdfFairUseCap;
       if (usage.pdfReportsCount >= cap) {
         if (user.oneTimePdfCredits > 0) {
           await this.updateUser(userId, { oneTimePdfCredits: user.oneTimePdfCredits - 1 });
@@ -1257,6 +2015,72 @@ class WorkbenchStore {
   /* ---------------------- Organizations & Teams ----------------------- */
 
   async getOrCreateOrganization(owner: PublicUser, orgName?: string): Promise<OrganizationRecord> {
+    if (this.supabaseAdmin) {
+      if (owner.organizationId) {
+        const byId = assertDbSuccess(
+          await this.supabaseAdmin
+            .from('folio_organizations')
+            .select('*')
+            .eq('id', owner.organizationId)
+            .maybeSingle<OrganizationRow>(),
+          'read folio_organizations by id'
+        );
+        if (byId) return this.rowToOrganization(byId);
+      }
+
+      const byOwner = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_organizations')
+          .select('*')
+          .eq('owner_id', owner.id)
+          .limit(1)
+          .maybeSingle<OrganizationRow>(),
+        'read folio_organizations by owner'
+      );
+      if (byOwner) {
+        if (owner.organizationId !== byOwner.id) {
+          await this.updateUser(owner.id, { organizationId: byOwner.id });
+        }
+        return this.rowToOrganization(byOwner);
+      }
+
+      const planId: 'business' | 'enterprise' = owner.plan === 'enterprise' ? 'enterprise' : 'business';
+      const seatLimit = (await this.getPlanAsync(planId)).teamSeats;
+      const now = new Date().toISOString();
+      const orgId = crypto.randomUUID();
+      const inserted = assertDbRow(
+        await this.supabaseAdmin
+          .from('folio_organizations')
+          .insert({
+            id: orgId,
+            name: orgName?.trim() || `${owner.name}'s Workspace`,
+            owner_id: owner.id,
+            plan_id: planId,
+            seat_limit: seatLimit,
+            brand_name: orgName?.trim() || `${owner.name} Analytics`,
+            created_at: now,
+          })
+          .select('*')
+          .single<OrganizationRow>(),
+        'insert folio_organizations'
+      );
+
+      assertDbSuccess(
+        await this.supabaseAdmin.from('folio_team_members').insert({
+          id: crypto.randomUUID(),
+          organization_id: orgId,
+          email: owner.email.toLowerCase(),
+          role: 'owner',
+          status: 'active',
+          created_at: now,
+        }),
+        'insert owner in folio_team_members'
+      );
+
+      await this.updateUser(owner.id, { organizationId: orgId });
+      return this.rowToOrganization(inserted);
+    }
+
     if (owner.organizationId && this.organizationsById.has(owner.organizationId)) {
       return this.organizationsById.get(owner.organizationId)!;
     }
@@ -1286,21 +2110,85 @@ class WorkbenchStore {
     return org;
   }
 
-  getTeamMembers(organizationId: string): TeamMemberRecord[] {
+  async getTeamMembers(organizationId: string): Promise<TeamMemberRecord[]> {
+    if (this.supabaseAdmin) {
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_team_members')
+          .select('*')
+          .eq('organization_id', organizationId)
+          .neq('status', 'removed')
+          .order('created_at', { ascending: true }),
+        'list folio_team_members'
+      ) as TeamMemberRow[];
+      return rows.map((r) => this.rowToTeamMember(r));
+    }
+
     return (this.teamMembersByOrg.get(organizationId) ?? []).filter((m) => m.status !== 'removed');
   }
 
-  addTeamMember(organizationId: string, email: string, role: 'admin' | 'analyst' | 'viewer'): TeamMemberRecord {
+  async addTeamMember(
+    organizationId: string,
+    email: string,
+    role: 'admin' | 'analyst' | 'viewer'
+  ): Promise<TeamMemberRecord> {
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (this.supabaseAdmin) {
+      const org = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_organizations')
+          .select('*')
+          .eq('id', organizationId)
+          .maybeSingle<OrganizationRow>(),
+        'read folio_organizations for invite'
+      );
+      if (!org) throw new Error('Organization not found.');
+
+      const { data, error } = await this.supabaseAdmin.rpc('folio_invite_team_member', {
+        p_org_id: organizationId,
+        p_email: cleanEmail,
+        p_role: role,
+        p_seat_limit: org.seat_limit,
+      });
+
+      if (error) {
+        if (error.message.includes('ALREADY_MEMBER')) {
+          throw new Error('Team member is already part of this workspace.');
+        }
+        if (error.message.includes('SEAT_LIMIT_REACHED')) {
+          throw new Error(`Team seat limit (${org.seat_limit}) reached for your current plan.`);
+        }
+        if (error.message.includes('ORG_NOT_FOUND')) {
+          throw new Error('Organization not found.');
+        }
+        throw new DatabasePersistenceError('rpc folio_invite_team_member', error.message);
+      }
+
+      const row = (Array.isArray(data) ? data[0] : data) as TeamMemberRow | undefined;
+      if (!row) {
+        throw new DatabasePersistenceError('rpc folio_invite_team_member', 'Empty RPC result');
+      }
+      return this.rowToTeamMember(row);
+    }
+
     const org = this.organizationsById.get(organizationId);
     if (!org) throw new Error('Organization not found.');
-    const active = this.getTeamMembers(organizationId);
-    if (active.length >= org.seatLimit) {
-      throw new Error(`Team seat limit (${org.seatLimit}) reached for your current plan.`);
-    }
-    const cleanEmail = email.trim().toLowerCase();
+    const active = await this.getTeamMembers(organizationId);
     if (active.some((m) => m.email === cleanEmail)) {
       throw new Error('Team member is already part of this workspace.');
     }
+    if (active.length >= org.seatLimit) {
+      throw new Error(`Team seat limit (${org.seatLimit}) reached for your current plan.`);
+    }
+    const list = this.teamMembersByOrg.get(organizationId) ?? [];
+    const previouslyRemoved = list.find((m) => m.email === cleanEmail && m.status === 'removed');
+    if (previouslyRemoved) {
+      previouslyRemoved.role = role;
+      previouslyRemoved.status = 'invited';
+      return previouslyRemoved;
+    }
+
     const member: TeamMemberRecord = {
       id: crypto.randomUUID(),
       organizationId,
@@ -1309,22 +2197,68 @@ class WorkbenchStore {
       status: 'invited',
       createdAt: new Date().toISOString(),
     };
-    const list = this.teamMembersByOrg.get(organizationId) ?? [];
     list.push(member);
     this.teamMembersByOrg.set(organizationId, list);
     return member;
   }
 
-  removeTeamMember(organizationId: string, memberId: string): boolean {
+  async removeTeamMember(organizationId: string, memberId: string): Promise<boolean> {
+    if (this.supabaseAdmin) {
+      const updated = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_team_members')
+          .update({ status: 'removed' })
+          .eq('id', memberId)
+          .eq('organization_id', organizationId)
+          .neq('role', 'owner')
+          .neq('status', 'removed')
+          .select('id'),
+        'remove folio_team_members'
+      ) as { id: string }[];
+      return updated.length > 0;
+    }
+
     const list = this.teamMembersByOrg.get(organizationId);
     if (!list) return false;
     const target = list.find((m) => m.id === memberId);
-    if (!target || target.role === 'owner') return false;
+    if (!target || target.role === 'owner' || target.status === 'removed') return false;
     target.status = 'removed';
     return true;
   }
 
-  updateOrganizationBrand(organizationId: string, brandName: string, name?: string): OrganizationRecord | null {
+  async updateOrganizationBrand(
+    organizationId: string,
+    brandName: string,
+    name?: string
+  ): Promise<OrganizationRecord | null> {
+    if (this.supabaseAdmin) {
+      const patch: Record<string, string> = {};
+      if (brandName.trim()) patch.brand_name = brandName.trim().slice(0, 80);
+      if (name && name.trim()) patch.name = name.trim().slice(0, 80);
+      if (Object.keys(patch).length === 0) {
+        const current = assertDbSuccess(
+          await this.supabaseAdmin
+            .from('folio_organizations')
+            .select('*')
+            .eq('id', organizationId)
+            .maybeSingle<OrganizationRow>(),
+          'read folio_organizations'
+        );
+        return current ? this.rowToOrganization(current) : null;
+      }
+
+      const updated = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_organizations')
+          .update(patch)
+          .eq('id', organizationId)
+          .select('*')
+          .maybeSingle<OrganizationRow>(),
+        'update folio_organizations brand'
+      );
+      return updated ? this.rowToOrganization(updated) : null;
+    }
+
     const org = this.organizationsById.get(organizationId);
     if (!org) return null;
     if (brandName.trim()) org.brandName = brandName.trim().slice(0, 80);
@@ -1334,22 +2268,75 @@ class WorkbenchStore {
 
   /* ---------------------- Enterprise Enquiries ------------------------ */
 
-  createEnterpriseEnquiry(input: Omit<EnterpriseEnquiry, 'id' | 'status' | 'createdAt'>): EnterpriseEnquiry {
+  async createEnterpriseEnquiry(
+    input: Omit<EnterpriseEnquiry, 'id' | 'status' | 'createdAt'>
+  ): Promise<EnterpriseEnquiry> {
     const entry: EnterpriseEnquiry = {
       id: crypto.randomUUID(),
       ...input,
       status: 'new',
       createdAt: new Date().toISOString(),
     };
+
+    if (this.supabaseAdmin) {
+      const inserted = assertDbRow(
+        await this.supabaseAdmin
+          .from('folio_enterprise_enquiries')
+          .insert({
+            id: entry.id,
+            name: entry.name,
+            company_name: entry.companyName,
+            business_email: entry.businessEmail,
+            team_size: entry.teamSize,
+            requirements: entry.requirements,
+            enquiry_type: entry.enquiryType,
+            status: entry.status,
+            created_at: entry.createdAt,
+          })
+          .select('*')
+          .single<EnquiryRow>(),
+        'insert folio_enterprise_enquiries'
+      );
+      return this.rowToEnquiry(inserted);
+    }
+
     this.enquiries.unshift(entry);
     return entry;
   }
 
-  listEnterpriseEnquiries(): EnterpriseEnquiry[] {
+  async listEnterpriseEnquiries(): Promise<EnterpriseEnquiry[]> {
+    if (this.supabaseAdmin) {
+      const rows = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_enterprise_enquiries')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200),
+        'list folio_enterprise_enquiries'
+      ) as EnquiryRow[];
+      return rows.map((r) => this.rowToEnquiry(r));
+    }
+
     return this.enquiries;
   }
 
-  updateEnterpriseEnquiryStatus(id: string, status: EnterpriseEnquiry['status']): EnterpriseEnquiry | null {
+  async updateEnterpriseEnquiryStatus(
+    id: string,
+    status: EnterpriseEnquiry['status']
+  ): Promise<EnterpriseEnquiry | null> {
+    if (this.supabaseAdmin) {
+      const updated = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_enterprise_enquiries')
+          .update({ status })
+          .eq('id', id)
+          .select('*')
+          .maybeSingle<EnquiryRow>(),
+        'update folio_enterprise_enquiries'
+      );
+      return updated ? this.rowToEnquiry(updated) : null;
+    }
+
     const item = this.enquiries.find((e) => e.id === id);
     if (!item) return null;
     item.status = status;
@@ -1364,15 +2351,10 @@ class WorkbenchStore {
       timestamp: new Date().toISOString(),
       ...event,
     };
-    this.auditLogs.unshift(entry);
-    if (this.auditLogs.length > MAX_AUDIT_LOGS) {
-      this.auditLogs.length = MAX_AUDIT_LOGS;
-    }
 
     if (this.supabaseAdmin) {
-      await this.supabaseAdmin
-        .from('folio_audit_logs')
-        .insert({
+      assertDbSuccess(
+        await this.supabaseAdmin.from('folio_audit_logs').insert({
           id: entry.id,
           timestamp: entry.timestamp,
           action: entry.action,
@@ -1382,44 +2364,55 @@ class WorkbenchStore {
           ip: entry.ip,
           outcome: entry.outcome,
           detail: entry.detail,
-        })
-        .then(() => {}, () => {});
+        }),
+        'insert folio_audit_logs'
+      );
+      return entry;
     }
 
+    this.auditLogs.unshift(entry);
+    if (this.auditLogs.length > MAX_AUDIT_LOGS) {
+      this.auditLogs.length = MAX_AUDIT_LOGS;
+    }
     return entry;
   }
 
   async listAuditEvents(limit = 100): Promise<AuditEvent[]> {
     await this.ensureInitialized();
     if (this.supabaseAdmin) {
-      const { data } = await this.supabaseAdmin
-        .from('folio_audit_logs')
-        .select('*')
-        .order('timestamp', { ascending: false })
-        .limit(Math.min(limit, 250));
-      if (data && Array.isArray(data)) {
-        return (data as AuditRow[]).map((r) => ({
-          id: r.id,
-          timestamp: r.timestamp,
-          action: r.action,
-          actorId: r.actor_id,
-          actorEmail: r.actor_email,
-          targetId: r.target_id,
-          ip: r.ip,
-          outcome: r.outcome,
-          detail: r.detail,
-        }));
-      }
+      const data = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_audit_logs')
+          .select('*')
+          .order('timestamp', { ascending: false })
+          .limit(Math.min(limit, 250)),
+        'list folio_audit_logs'
+      ) as AuditRow[];
+      return data.map((r) => ({
+        id: r.id,
+        timestamp: r.timestamp,
+        action: r.action,
+        actorId: r.actor_id,
+        actorEmail: r.actor_email,
+        targetId: r.target_id,
+        ip: r.ip,
+        outcome: r.outcome,
+        detail: r.detail,
+      }));
     }
     return this.auditLogs.slice(0, Math.min(limit, 250));
   }
 
   async getAdminAnalytics() {
-    const [users, subs, orders, logs] = await Promise.all([
+    const [users, subs, orders, logs, enquiries, plansCatalog, offers, coupons] = await Promise.all([
       this.listPublicUsers(),
       this.listAllSubscriptions(),
       this.listAllOrders(),
       this.listAuditEvents(250),
+      this.listEnterpriseEnquiries(),
+      this.getPlanCatalogAsync(),
+      this.listPromoOffersAsync(true),
+      this.listPromoCouponsAsync(),
     ]);
 
     const freeUsers = users.filter((u) => u.plan === 'free').length;
@@ -1437,7 +2430,7 @@ class WorkbenchStore {
     let mrrInr = 0;
     for (const sub of subs) {
       if (sub.status !== 'active' || sub.planId === 'free') continue;
-      const plan = this.getPlan(sub.planId);
+      const plan = plansCatalog[sub.planId] ?? plansCatalog.free;
       if (sub.billingCycle === 'annual') {
         mrrInr += plan.annualInr / 12;
       } else if (sub.billingCycle === 'monthly') {
@@ -1519,15 +2512,19 @@ class WorkbenchStore {
       users,
       subscriptions: subs,
       transactions: orders,
-      enquiries: this.enquiries,
-      plans: Object.values(this.plans),
-      offers: this.promoOffers,
-      coupons: Array.from(this.promoCoupons.values()),
+      enquiries,
+      plans: Object.values(plansCatalog),
+      offers,
+      coupons,
       auditLogs: logs,
     };
   }
 
-  resetForTests(): void {
+  /**
+   * Simulates a Vercel serverless cold start by wiping only in-memory caches while
+   * keeping the configured Supabase client intact.
+   */
+  resetCacheForColdStart(): void {
     this.usersById.clear();
     this.userIdByEmail.clear();
     this.plans = cloneDefaultPlans();
@@ -1549,6 +2546,14 @@ class WorkbenchStore {
     this.invoiceSeq = 1;
     this.initialized = false;
     this.bootstrapPromise = null;
+    aiStore.resetCacheForColdStart();
+  }
+
+  resetForTests(): void {
+    this.supabaseAdmin = null;
+    aiStore.setSupabaseAdmin(null);
+    this.resetCacheForColdStart();
+    aiStore.resetForTests();
   }
 }
 

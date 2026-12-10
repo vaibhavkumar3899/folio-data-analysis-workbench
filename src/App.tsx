@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CreditCard,
@@ -13,23 +13,12 @@ import {
   Shield,
   Sun,
 } from 'lucide-react';
-import { AccountDashboard } from './components/AccountDashboard';
-import { AdminDashboard } from './components/AdminDashboard';
-import { ColumnsView } from './components/ColumnsView';
-import { DataGridView } from './components/DataGridView';
-import { ExploreView, type ExploreState } from './components/ExploreView';
-import { FolioAiView } from './components/FolioAiView';
 import { LandingView } from './components/LandingView';
-import { Login } from './components/Login';
 import { OverviewView } from './components/OverviewView';
-import { Pricing } from './components/Pricing';
-import { Signup } from './components/Signup';
-import { SupportAndLegalView, type SupportLegalTab } from './components/SupportAndLegalView';
-import { UpgradeModal } from './components/UpgradeModal';
+import type { ExploreState } from './components/ExploreView';
+import type { SupportLegalTab } from './components/SupportAndLegalView';
 import { applyAutoCleaning } from './engine/cleaning';
 import { canUseFeature, getPlanEntitlements, type PlanId } from './engine/entitlements';
-import { exportDatasetExcel } from './engine/exportExcel';
-import { exportDatasetPdf } from './engine/exportPdf';
 import { buildMarkdownMemo, triggerDownload } from './engine/exportReport';
 import { formatBytes } from './engine/formatters';
 import { saveAnalysisSnapshot } from './engine/history';
@@ -49,6 +38,50 @@ import {
   type UsageRecord,
   type UserProfile,
 } from './lib/supabase';
+
+const AccountDashboard = lazy(() =>
+  import('./components/AccountDashboard').then((m) => ({ default: m.AccountDashboard }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const ColumnsView = lazy(() =>
+  import('./components/ColumnsView').then((m) => ({ default: m.ColumnsView }))
+);
+const DataGridView = lazy(() =>
+  import('./components/DataGridView').then((m) => ({ default: m.DataGridView }))
+);
+const ExploreView = lazy(() =>
+  import('./components/ExploreView').then((m) => ({ default: m.ExploreView }))
+);
+const FolioAiView = lazy(() =>
+  import('./components/FolioAiView').then((m) => ({ default: m.FolioAiView }))
+);
+const Login = lazy(() =>
+  import('./components/Login').then((m) => ({ default: m.Login }))
+);
+const Pricing = lazy(() =>
+  import('./components/Pricing').then((m) => ({ default: m.Pricing }))
+);
+const Signup = lazy(() =>
+  import('./components/Signup').then((m) => ({ default: m.Signup }))
+);
+const SupportAndLegalView = lazy(() =>
+  import('./components/SupportAndLegalView').then((m) => ({ default: m.SupportAndLegalView }))
+);
+const UpgradeModal = lazy(() =>
+  import('./components/UpgradeModal').then((m) => ({ default: m.UpgradeModal }))
+);
+
+function ViewLoadingFallback({ label = 'Loading view…' }: { label?: string }) {
+  return (
+    <div className="container" style={{ maxWidth: 720, paddingTop: 28, paddingBottom: 28 }}>
+      <div className="panel" style={{ padding: 24, textAlign: 'center' }} role="status" aria-live="polite">
+        <div className="panel-sub">{label}</div>
+      </div>
+    </div>
+  );
+}
 
 type ActiveTab = 'overview' | 'explore' | 'columns' | 'table';
 type PageView = 'workbench' | 'ai' | 'login' | 'signup' | 'pricing' | 'account' | 'admin' | 'not-found';
@@ -377,6 +410,7 @@ export function App() {
       incrementLocalMonthlyPdfCount();
     }
 
+    const [{ exportDatasetPdf }] = await Promise.all([import('./engine/exportPdf')]);
     exportDatasetPdf(dataset, activeSheet, profile, {
       brandingMode: effectiveBranding,
       companyName: organization?.brandName,
@@ -396,6 +430,7 @@ export function App() {
     if (currentUser) {
       await consumeUsage('excel').then((r) => setUsage(r.usage)).catch(() => {});
     }
+    const { exportDatasetExcel } = await import('./engine/exportExcel');
     exportDatasetExcel(dataset, activeSheet, profile);
   };
 
@@ -668,6 +703,7 @@ export function App() {
         </div>
       </header>
 
+      <Suspense fallback={<ViewLoadingFallback />}>
       {pageView === 'login' && (
         <Login
           onSuccess={handleAuthSuccess}
@@ -784,6 +820,7 @@ export function App() {
           }
         />
       )}
+      </Suspense>
 
       {pageView === 'workbench' && (!dataset || !activeSheet || !profile) && (
         <LandingView
@@ -857,49 +894,59 @@ export function App() {
           )}
 
           {activeTab === 'explore' && (
-            <ExploreView
-              sheet={activeSheet}
-              profile={profile}
-              state={exploreState}
-              onChange={setExploreState}
-            />
+            <Suspense fallback={<ViewLoadingFallback label="Loading chart explorer…" />}>
+              <ExploreView
+                sheet={activeSheet}
+                profile={profile}
+                state={exploreState}
+                onChange={setExploreState}
+              />
+            </Suspense>
           )}
 
-          {activeTab === 'columns' && <ColumnsView profile={profile} />}
+          {activeTab === 'columns' && (
+            <Suspense fallback={<ViewLoadingFallback label="Loading column profiler…" />}>
+              <ColumnsView profile={profile} />
+            </Suspense>
+          )}
 
           {activeTab === 'table' && (
-            <DataGridView
-              sheet={activeSheet}
-              profile={profile}
-              fileName={dataset.fileName}
-            />
+            <Suspense fallback={<ViewLoadingFallback label="Loading data grid…" />}>
+              <DataGridView
+                sheet={activeSheet}
+                profile={profile}
+                fileName={dataset.fileName}
+              />
+            </Suspense>
           )}
         </main>
         {aiSidebarOpen && (
-          <FolioAiView
-            variant="sidebar"
-            currentUser={currentUser}
-            dataset={dataset}
-            activeSheet={activeSheet}
-            profile={profile}
-            onSelectSampleDataset={handleSampleSelected}
-            onApplyClean={(cleanedSheet, summary) => {
-              const nextSheets = dataset.sheets.map((s, idx) =>
-                idx === dataset.activeSheetIndex ? cleanedSheet : s
-              );
-              setDataset({ ...dataset, sheets: nextSheets });
-              setNotice(
-                `Cleaned "${cleanedSheet.name}": removed ${summary.duplicatesRemoved} duplicate(s), trimmed ${summary.whitespaceTrimmed} cell(s).`
-              );
-            }}
-            onExportPdf={() => void handlePdfExport()}
-            onExportExcel={() => void handleExcelExport()}
-            onRequireAuth={() => setPageView('login')}
-            onRequireUpgrade={(title, reason) =>
-              setUpgradePrompt({ title, reason, recommendedPlan: activePlan === 'free' ? 'student' : 'pro' })
-            }
-            onCloseSidebar={() => setAiSidebarOpen(false)}
-          />
+          <Suspense fallback={<ViewLoadingFallback label="Loading Folio AI assistant…" />}>
+            <FolioAiView
+              variant="sidebar"
+              currentUser={currentUser}
+              dataset={dataset}
+              activeSheet={activeSheet}
+              profile={profile}
+              onSelectSampleDataset={handleSampleSelected}
+              onApplyClean={(cleanedSheet, summary) => {
+                const nextSheets = dataset.sheets.map((s, idx) =>
+                  idx === dataset.activeSheetIndex ? cleanedSheet : s
+                );
+                setDataset({ ...dataset, sheets: nextSheets });
+                setNotice(
+                  `Cleaned "${cleanedSheet.name}": removed ${summary.duplicatesRemoved} duplicate(s), trimmed ${summary.whitespaceTrimmed} cell(s).`
+                );
+              }}
+              onExportPdf={() => void handlePdfExport()}
+              onExportExcel={() => void handleExcelExport()}
+              onRequireAuth={() => setPageView('login')}
+              onRequireUpgrade={(title, reason) =>
+                setUpgradePrompt({ title, reason, recommendedPlan: activePlan === 'free' ? 'student' : 'pro' })
+              }
+              onCloseSidebar={() => setAiSidebarOpen(false)}
+            />
+          </Suspense>
         )}
         </div>
       )}
@@ -934,35 +981,39 @@ export function App() {
       </footer>
 
       {legalTab && (
-        <SupportAndLegalView
-          tab={legalTab}
-          onChangeTab={setLegalTab}
-          onClose={() => setLegalTab(null)}
-        />
+        <Suspense fallback={<ViewLoadingFallback label="Loading legal document…" />}>
+          <SupportAndLegalView
+            tab={legalTab}
+            onChangeTab={setLegalTab}
+            onClose={() => setLegalTab(null)}
+          />
+        </Suspense>
       )}
 
       {upgradePrompt && (
-        <UpgradeModal
-          title={upgradePrompt.title}
-          reason={upgradePrompt.reason}
-          currentPlan={activePlan}
-          recommendedPlan={upgradePrompt.recommendedPlan}
-          canStartTrial={Boolean(currentUser && (!subscription || subscription.trialStatus === 'none') && activePlan === 'free')}
-          onStartTrial={() => {
-            void startFreeTrial()
-              .then(() => refreshSession())
-              .then(() => {
-                setUpgradePrompt(null);
-                setNotice('7-day Analyst Pro trial activated!');
-              })
-              .catch((err) => setError(err instanceof Error ? err.message : 'Unable to start trial.'));
-          }}
-          onUpgrade={() => {
-            setUpgradePrompt(null);
-            setPageView('pricing');
-          }}
-          onClose={() => setUpgradePrompt(null)}
-        />
+        <Suspense fallback={<ViewLoadingFallback label="Loading upgrade options…" />}>
+          <UpgradeModal
+            title={upgradePrompt.title}
+            reason={upgradePrompt.reason}
+            currentPlan={activePlan}
+            recommendedPlan={upgradePrompt.recommendedPlan}
+            canStartTrial={Boolean(currentUser && (!subscription || subscription.trialStatus === 'none') && activePlan === 'free')}
+            onStartTrial={() => {
+              void startFreeTrial()
+                .then(() => refreshSession())
+                .then(() => {
+                  setUpgradePrompt(null);
+                  setNotice('7-day Analyst Pro trial activated!');
+                })
+                .catch((err) => setError(err instanceof Error ? err.message : 'Unable to start trial.'));
+            }}
+            onUpgrade={() => {
+              setUpgradePrompt(null);
+              setPageView('pricing');
+            }}
+            onClose={() => setUpgradePrompt(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,8 +1,8 @@
 # FOLIO AI — DEFECT & BUG REPORT
 
 **Audit Window:** 2026-12-10  
-**Total Defects Logged:** 13  
-**Resolved & Regression-Verified:** 12 (1 Critical, 5 High, 6 Medium)  
+**Total Defects Logged:** 17  
+**Resolved & Regression-Verified:** 16 (2 Critical, 7 High, 7 Medium)  
 **Remaining Open:** 1 (Low / P3 cosmetic subpixel overflow on 320px Folio AI view)
 
 ---
@@ -11,11 +11,11 @@
 
 | Severity | Priority | Discovered | Fixed & Retested | Remaining Open |
 |---|---|---:|---:|---:|
-| Critical | P0 | 1 | 1 | 0 |
-| High | P1 | 5 | 5 | 0 |
-| Medium | P2 | 6 | 6 | 0 |
+| Critical | P0 | 2 | 2 | 0 |
+| High | P1 | 7 | 7 | 0 |
+| Medium | P2 | 7 | 7 | 0 |
 | Low | P3 | 1 | 0 | 1 |
-| **Total** | — | **13** | **12** | **1** |
+| **Total** | — | **17** | **16** | **1** |
 
 ---
 
@@ -207,3 +207,39 @@
 - **Root Cause:** Minor element minimum width/padding inside AI header/composer bar slightly exceeding `320px` inner width by `3px`.
 - **Proposed Fix:** Apply `min-width: 0; overflow-x: hidden;` or tighten mobile horizontal padding by `4px` under `@media (max-width: 360px)` for `.ai-shell`.
 - **Fix Status:** OPEN (Documented; non-blocking cosmetic issue at legacy `320px` width).
+
+---
+
+### BUG-014 — `testing/client_integration.test.ts` Leaked Production `.env` Supabase Auth & Vitest Worker Pool OOM on Windows
+- **Module:** Test Harness & Client Auth SDK (`src/lib/supabase.ts`, `vitest.config.ts`, `testing/setup.ts`, `testing/browser_audit.mjs`)
+- **Severity / Priority:** High / P1 — High
+- **Root Cause:** Configuring real `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env` caused Vite/Vitest to initialize the cloud Supabase client inside `testing/client_integration.test.ts`, sending test signup `sdk.user@example.com` to production Supabase (failing at `src/lib/supabase.ts:583`). Additionally, Supabase obfuscates duplicate-email signups with `identities: []` and `session: null`, and Vitest default parallel worker threads hit semi-space OOM on Windows.
+- **Applied Fix:** Added `vitest.config.ts` (`fileParallelism: false`, env isolation) + `testing/setup.ts`, isolated `testing/browser_audit.mjs`, handled obfuscated `identities: []` duplicates in `src/lib/supabase.ts`, and added deterministic mocked Supabase Auth regression tests.
+- **Fix / Retest Status:** FIXED / PASSED (`testing/client_integration.test.ts`, `testing/production_persistence_regression.test.ts`)
+
+---
+
+### BUG-015 — `store.isPaymentIdUsed()` Blocked `authorized` Sandbox Orders From Verification on Supabase
+- **Module:** Payment Persistence (`api/store.ts`)
+- **Severity / Priority:** Critical / P0 — Immediate
+- **Root Cause:** `markOrderAuthorized()` wrote `payment_id` into `folio_payment_orders` with `status = 'authorized'`. `isPaymentIdUsed()` then queried `folio_payment_orders` by `payment_id` without filtering `status IN ('paid', 'refunded')`, causing `/api/billing/verify` to reject legitimate authorized sandbox orders with HTTP `409`.
+- **Applied Fix:** Scoped `isPaymentIdUsed()` to `.in('status', ['paid', 'refunded'])` and moved payment finalization to atomic `folio_mark_order_paid_atomic` RPC.
+- **Fix / Retest Status:** FIXED / PASSED (`testing/production_persistence_regression.test.ts`)
+
+---
+
+### BUG-016 — Partial In-Memory Persistence & Silent Database Write Swallowing in `api/store.ts` & `api/ai/aiStore.ts`
+- **Module:** Backend Persistence (`api/store.ts`, `api/ai/aiStore.ts`, `api/router.ts`, `api/db.ts`, `supabase/migrations/004_production_persistence.sql`)
+- **Severity / Priority:** High / P1 — High
+- **Root Cause:** `usage_tracking`, `promo_offers`, `promo_codes`, `oneTimePdfCredits`, `organizations`, `team_members`, `enterprise_enquiries`, `invoices` reads, and all 8 `folio_ai_*` / `folio_saved_*` tables lived only in process-local Maps, and several DB writes used `.then(() => {}, () => {})`.
+- **Applied Fix:** Wired all 20 tables to Supabase with strict `assertDbSuccess`/`assertDbRow` error propagation (HTTP `503`, no silent fallback), added additive migration `004` with atomic `SECURITY DEFINER` RPCs, and verified full cold-start & concurrency survival.
+- **Fix / Retest Status:** FIXED / PASSED (`testing/production_persistence_regression.test.ts`)
+
+---
+
+### BUG-017 — `xlsx@0.18.5` High Advisories & Monolithic `1.17 MB` Entry JS Bundle
+- **Module:** Dependencies & Frontend Bundling (`package.json`, `src/engine/parser.ts`, `src/App.tsx`, `vite.config.ts`)
+- **Severity / Priority:** Medium / P2 — Medium
+- **Root Cause:** `xlsx@0.18.5` carried 2 High advisories (`GHSA-4r6h-8v6p-xvw6`, `GHSA-5pgg-2g8v-p4x9`) and was eagerly bundled into a single `1,168.15 kB` JS chunk along with all routes and PDF/AI components.
+- **Applied Fix:** Replaced `xlsx@0.18.5` with Apache-2.0 SheetJS CE `xlsx@0.20.3` (0 prod vulnerabilities) and added dynamic `import('xlsx')`, dynamic `exportExcel`/`exportPdf`, `React.lazy` route/view splitting, and `manualChunks` vendor separation, shrinking entry JS to `103.60 kB` (`33.33 kB` gzip).
+- **Fix / Retest Status:** FIXED / PASSED (`npm run build`, `npm audit --omit=dev`, `testing/production_persistence_regression.test.ts`)

@@ -257,7 +257,7 @@ function isValidSupabaseConfig(url: string, key: string): boolean {
 
 export const supabaseConfigured = isValidSupabaseConfig(rawSupabaseUrl, rawSupabaseAnonKey);
 
-export const supabase: SupabaseClient | null = supabaseConfigured
+const defaultSupabaseClient: SupabaseClient | null = supabaseConfigured
   ? createClient(rawSupabaseUrl, rawSupabaseAnonKey, {
       auth: {
         flowType: 'pkce',
@@ -267,6 +267,13 @@ export const supabase: SupabaseClient | null = supabaseConfigured
       },
     })
   : null;
+
+export let supabase: SupabaseClient | null = defaultSupabaseClient;
+
+export function setSupabaseClientForTests(client: SupabaseClient | null): void {
+  if (import.meta.env.MODE !== 'test') return;
+  supabase = client;
+}
 
 let cachedCsrfToken: string | null = null;
 
@@ -580,6 +587,11 @@ export async function signupWithCredentials(
       options: { data: { full_name: name } },
     });
     if (error) {
+      throw new Error('Unable to create account with the provided details.');
+    }
+    // Supabase obfuscates duplicate-email signups when email confirmation is enabled
+    // by returning a user object with an empty identities array and no session.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
       throw new Error('Unable to create account with the provided details.');
     }
     if (!data.session) {

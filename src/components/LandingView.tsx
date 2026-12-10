@@ -10,7 +10,7 @@ interface LandingViewProps {
   isLoading: boolean;
 }
 
-export const LandingView: React.FC<LandingViewProps> = ({
+export const LandingView: React.FC<LandingViewProps> = React.memo(({
   onFileSelected,
   onTextPasted,
   onSampleSelected,
@@ -137,4 +137,4 @@ export const LandingView: React.FC<LandingViewProps> = ({
       </div>
     </div>
   );
-};
+});

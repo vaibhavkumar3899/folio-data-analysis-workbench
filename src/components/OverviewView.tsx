@@ -42,7 +42,7 @@ const CATEGORY_LABEL: Record<InsightItem['category'], string> = {
   quality: 'Data hygiene',
 };
 
-export const OverviewView: React.FC<OverviewViewProps> = ({
+export const OverviewView: React.FC<OverviewViewProps> = React.memo(({
   sheet,
   profile,
   currentPlan = 'free',
@@ -636,4 +636,4 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </div>
     </div>
   );
-};
+});

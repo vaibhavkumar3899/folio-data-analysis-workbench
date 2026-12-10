@@ -143,7 +143,12 @@ describe('Phase 24 & 25: Full Client SDK, App Shell, History, AI Agent & Dashboa
       b.textContent?.includes('AI Sidebar')
     )!;
     act(() => sidebarBtn.click());
-    expect(appMount.container.textContent).toContain('Folio AI · Agentic Data Analyst');
+    await vi.waitFor(
+      () => {
+        expect(appMount.container.textContent).toContain('Folio AI · Agentic Data Analyst');
+      },
+      { timeout: 5000 }
+    );
   });
 
   it('exercises full src/lib/supabase.ts API client and runFolioAiTurn against live local backend', async () => {

@@ -1,9 +1,27 @@
 {
-  "timestamp": "2026-12-10T12:54:12.316Z",
+  "timestamp": "2026-12-10T16:25:34.563Z",
   "nodeVersion": "v24.18.0",
   "bundleSizesBytes": {
-    "index-CIQQRztC.js": 1168059,
-    "index-lEngVo_1.css": 22410
+    "AccountDashboard-D1LNlJ_-.js": 14360,
+    "AdminDashboard-CHQwf3Fl.js": 27758,
+    "ColumnsView-RX2dNl4x.js": 5206,
+    "DataGridView-C8t6LkV1.js": 4203,
+    "ExploreView-XQNAURYl.js": 5459,
+    "exportExcel-CGILECFL.js": 2224,
+    "exportPdf-CYFkBnUg.js": 6429,
+    "FolioAiView-CFGBnmPu.js": 39346,
+    "index-Bi35XMe2.js": 103599,
+    "index-lEngVo_1.css": 22410,
+    "Login-SSY3wgvx.js": 3226,
+    "Pricing-CftPJMvX.js": 27155,
+    "Signup-ByZB5kpM.js": 4834,
+    "SupportAndLegalView-DWEynHmm.js": 11524,
+    "UpgradeModal-qPmj1pZF.js": 2272,
+    "vendor-csv-MbLYApWT.js": 19068,
+    "vendor-icons-CwAbgNr8.js": 19403,
+    "vendor-react-BrgJxFZf.js": 223215,
+    "vendor-supabase-ptLrTJHV.js": 232044,
+    "vendor-xlsx-D9UGuzH6.js": 500050
   },
   "concurrencyLoadTests": [
     {
@@ -11,55 +29,55 @@
       "totalRequests": 1,
       "errorCount": 0,
       "errorRatePct": 0,
-      "avgMs": 41.12,
-      "medianMs": 41.12,
-      "p95Ms": 41.12,
-      "throughputReqPerSec": 24.1,
-      "memoryRssMb": 97.3
+      "avgMs": 44.09,
+      "medianMs": 44.09,
+      "p95Ms": 44.09,
+      "throughputReqPerSec": 22.6,
+      "memoryRssMb": 78.8
     },
     {
       "concurrentUsers": 10,
       "totalRequests": 10,
       "errorCount": 0,
       "errorRatePct": 0,
-      "avgMs": 33.38,
-      "medianMs": 30.11,
-      "p95Ms": 40.47,
-      "throughputReqPerSec": 228.8,
-      "memoryRssMb": 98.7
+      "avgMs": 29.32,
+      "medianMs": 26.18,
+      "p95Ms": 34.22,
+      "throughputReqPerSec": 274.8,
+      "memoryRssMb": 85.2
     },
     {
       "concurrentUsers": 25,
       "totalRequests": 25,
       "errorCount": 0,
       "errorRatePct": 0,
-      "avgMs": 57.16,
-      "medianMs": 52.08,
-      "p95Ms": 63.57,
-      "throughputReqPerSec": 369.2,
-      "memoryRssMb": 99.4
+      "avgMs": 37.57,
+      "medianMs": 35.48,
+      "p95Ms": 41.07,
+      "throughputReqPerSec": 570.5,
+      "memoryRssMb": 78.4
     },
     {
       "concurrentUsers": 50,
       "totalRequests": 50,
       "errorCount": 0,
       "errorRatePct": 0,
-      "avgMs": 101.39,
-      "medianMs": 89.09,
-      "p95Ms": 122.64,
-      "throughputReqPerSec": 385.4,
-      "memoryRssMb": 108.3
+      "avgMs": 58.82,
+      "medianMs": 54.15,
+      "p95Ms": 64.81,
+      "throughputReqPerSec": 716.5,
+      "memoryRssMb": 84
     },
     {
       "concurrentUsers": 100,
       "totalRequests": 100,
       "errorCount": 0,
       "errorRatePct": 0,
-      "avgMs": 155.66,
-      "medianMs": 152.23,
-      "p95Ms": 172.85,
-      "throughputReqPerSec": 547.7,
-      "memoryRssMb": 120.3
+      "avgMs": 82.71,
+      "medianMs": 79.79,
+      "p95Ms": 94.17,
+      "throughputReqPerSec": 990.5,
+      "memoryRssMb": 96.6
     }
   ],
   "datasetScalingNote": "Measured in dedicated scaling test via Vitest / Node."

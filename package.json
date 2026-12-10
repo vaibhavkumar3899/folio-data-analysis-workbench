@@ -8,7 +8,8 @@
     "build": "tsc -b && tsc -p tsconfig.api.json && vite build",
     "preview": "vite preview",
     "start": "node server.mjs",
-    "test": "vitest run"
+    "test": "vitest run && node --liftoff-only --wasm-lazy-compilation testing/verify_postgres_004.mjs",
+    "test:pg": "node --liftoff-only --wasm-lazy-compilation testing/verify_postgres_004.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
@@ -16,10 +17,11 @@
     "papaparse": "^5.5.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
+    "@electric-sql/pglite": "^0.6.3",
     "@types/papaparse": "^5.3.15",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",

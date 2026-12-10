@@ -4,6 +4,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 
+delete process.env.SUPABASE_URL;
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+delete process.env.VITE_SUPABASE_URL;
+delete process.env.VITE_SUPABASE_ANON_KEY;
+
 const ROOT = process.cwd();
 const DIST_DIR = path.resolve(ROOT, 'dist');
 const DIST_API_ROUTER = path.resolve(ROOT, 'dist-api', 'router.js');

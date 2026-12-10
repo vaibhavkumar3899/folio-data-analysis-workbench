@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import type { WorkBook } from 'xlsx';
 import Papa from 'papaparse';
 import type { DataRow, DataValue, ParsedDataset, ParsedSheet } from './types';
 
@@ -381,8 +381,9 @@ export async function parseUploadedFile(
         throw new Error('Invalid or corrupted Office ZIP archive. Ensure the workbook is a valid unencrypted file.');
       }
     }
+    const XLSX = await import('xlsx');
     const maxRows = options?.maxRows && options.maxRows > 0 ? options.maxRows : MAX_ROWS_PER_SHEET;
-    let workbook: XLSX.WorkBook;
+    let workbook: WorkBook;
     try {
       workbook = XLSX.read(buffer, {
         type: 'array',

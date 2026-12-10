@@ -1,12 +1,13 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import AxeBuilder from '@axe-core/playwright';
 
 const ROOT = process.cwd();
-const DIST_DIR = path.resolve(ROOT, 'dist');
+const DIST_DIR = path.resolve(ROOT, '.tmp-dist-qa');
 const DIST_API_ROUTER = path.resolve(ROOT, 'dist-api', 'router.js');
 const DIST_API_STORE = path.resolve(ROOT, 'dist-api', 'store.js');
 const DIST_API_SEC = path.resolve(ROOT, 'dist-api', 'security.js');
@@ -16,8 +17,26 @@ fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 process.env.FOLIO_BOOTSTRAP_ADMIN_EMAIL = 'qa-admin@folio.local';
 process.env.FOLIO_BOOTSTRAP_ADMIN_PASSWORD = 'QaAdminPassword!123';
 process.env.AUTH_TOKEN_SECRET = 'folio_qa_browser_audit_secret_key_32chars_min';
+delete process.env.SUPABASE_URL;
+delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+delete process.env.VITE_SUPABASE_URL;
+delete process.env.VITE_SUPABASE_ANON_KEY;
 delete process.env.RAZORPAY_KEY_ID;
 delete process.env.RAZORPAY_KEY_SECRET;
+delete process.env.RAZORPAY_WEBHOOK_SECRET;
+
+// Build an isolated frontend bundle without cloud Supabase env vars so automated browser
+// journeys test the local backend and never register accounts in production Supabase.
+execFileSync(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['vite', 'build', '--outDir', '.tmp-dist-qa'], {
+  cwd: ROOT,
+  stdio: 'inherit',
+  shell: process.platform === 'win32',
+  env: {
+    ...process.env,
+    VITE_SUPABASE_URL: '',
+    VITE_SUPABASE_ANON_KEY: '',
+  },
+});
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -314,6 +333,7 @@ async function runAudit() {
     await browser.close();
   } finally {
     server.close();
+    fs.rmSync(DIST_DIR, { recursive: true, force: true });
   }
 
   fs.writeFileSync(path.join(ROOT, 'QA', 'browser-audit-results.json'), JSON.stringify(report, null, 2));
