@@ -31,6 +31,7 @@ import {
   fetchCurrentSession,
   logoutSession,
   startFreeTrial,
+  subscribeToAuthStateChanges,
   type AiStatusPayload,
   type OrganizationRecord,
   type PlanDefinition,
@@ -213,6 +214,7 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [legalTab, setLegalTab] = useState<SupportLegalTab | null>(initialRoute.legalTab);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
   const [upgradePrompt, setUpgradePrompt] = useState<{
     title: string;
     reason: string;
@@ -258,7 +260,33 @@ export function App() {
 
   useEffect(() => {
     void refreshSession();
-  }, [refreshSession]);
+    let unsubscribe = () => {};
+    let active = true;
+    void subscribeToAuthStateChanges((event) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecoveryMode(true);
+        setPageView('login');
+        return;
+      }
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        void refreshSession();
+      } else if (event === 'SIGNED_OUT') {
+        setCurrentUser(null);
+        setPlanLimits(DEFAULT_LIMITS);
+        setSubscription(null);
+        setUsage(null);
+        setOrganization(null);
+      }
+    }).then((unsub) => {
+      if (active) unsubscribe = unsub;
+      else unsub();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [refreshSession, setPageView]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -708,7 +736,16 @@ export function App() {
         <Login
           onSuccess={handleAuthSuccess}
           onNavigateSignup={() => setPageView('signup')}
-          onCancel={() => setPageView('workbench')}
+          onCancel={() => {
+            setPasswordRecoveryMode(false);
+            setPageView('workbench');
+          }}
+          recoveryMode={passwordRecoveryMode}
+          onRecoveryComplete={() => {
+            setPasswordRecoveryMode(false);
+            void refreshSession();
+            setPageView('workbench');
+          }}
         />
       )}
 

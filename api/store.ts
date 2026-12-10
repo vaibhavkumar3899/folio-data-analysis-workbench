@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { aiStore } from './ai/aiStore.js';
-import { assertDbRow, assertDbSuccess, DatabasePersistenceError } from './db.js';
+import { assertDbRow, assertDbSuccess, DatabasePersistenceError, isUniqueViolationError } from './db.js';
 import {
   DEFAULT_PROMO_COUPONS,
   DEFAULT_PROMO_OFFERS,
@@ -14,7 +14,7 @@ import {
   type ServerPlanDefinition,
   type ServiceOffering,
 } from './plans.js';
-import { hashPassword, verifyPassword } from './security.js';
+import { hashPassword, logServerEvent, verifyPassword } from './security.js';
 
 export type { BillingCycle, PlanId, PromoCoupon, PromoOffer, ServerPlanDefinition, ServiceOffering };
 
@@ -980,12 +980,42 @@ class WorkbenchStore {
     return valid ? user : null;
   }
 
+  private async ensureBaselineSubscription(
+    userId: string,
+    planId: PlanId,
+    nowIso: string
+  ): Promise<void> {
+    const existingSub = await this.getSubscriptionForUser(userId);
+    if (existingSub) return;
+    await this.saveSubscription({
+      id: crypto.randomUUID(),
+      userId,
+      planId,
+      billingCycle: 'forever',
+      status: 'active',
+      startDate: nowIso,
+      expiryDate: null,
+      nextBillingDate: null,
+      paymentId: null,
+      gatewaySubscriptionId: null,
+      trialStatus: 'none',
+      cancellationStatus: 'none',
+      autoRenew: false,
+      updatedAt: nowIso,
+    });
+  }
+
   async verifySupabaseBearer(token: string): Promise<PublicUser | null> {
     await this.ensureInitialized();
     if (!this.supabaseAdmin) return null;
 
     const { data, error } = await this.supabaseAdmin.auth.getUser(token);
-    if (error || !data?.user || !data.user.email) return null;
+    if (error || !data?.user || !data.user.email) {
+      logServerEvent('warn', 'auth.supabase_bearer_rejected', {
+        reason: error?.message ?? 'missing_user_or_email',
+      });
+      return null;
+    }
 
     const sbUser = data.user;
     const email = data.user.email.toLowerCase();
@@ -993,8 +1023,8 @@ class WorkbenchStore {
     const appPlanRaw = sbUser.app_metadata?.plan as PlanId | undefined;
     const appPlan: PlanId = appPlanRaw && appPlanRaw in this.plans ? appPlanRaw : 'free';
     const displayName =
-      typeof sbUser.user_metadata?.full_name === 'string'
-        ? sbUser.user_metadata.full_name.slice(0, 80)
+      typeof sbUser.user_metadata?.full_name === 'string' && sbUser.user_metadata.full_name.trim()
+        ? sbUser.user_metadata.full_name.trim().slice(0, 80)
         : email.split('@')[0];
     const nowIso = new Date().toISOString();
 
@@ -1016,6 +1046,7 @@ class WorkbenchStore {
           .eq('id', sbUser.id),
         'update folio_profiles last_login_at'
       );
+      await this.ensureBaselineSubscription(existingRow.id, existingRow.plan, nowIso);
       const pub = this.rowToPublicUser({
         ...existingRow,
         role: effectiveRole,
@@ -1025,44 +1056,76 @@ class WorkbenchStore {
       return await this.reconcileSubscriptionExpiry(pub);
     }
 
-    const insertedRow = assertDbRow(
-      await this.supabaseAdmin
-        .from('folio_profiles')
-        .insert({
-          id: sbUser.id,
-          email,
-          name: displayName,
-          role: appRole,
-          plan: appPlan,
-          status: 'active',
-          one_time_pdf_credits: 0,
-          created_at: sbUser.created_at || nowIso,
-          last_login_at: nowIso,
-        })
-        .select('*')
-        .single<ProfileRow>(),
-      'insert folio_profiles'
-    );
+    const insertRes = await this.supabaseAdmin
+      .from('folio_profiles')
+      .insert({
+        id: sbUser.id,
+        email,
+        name: displayName,
+        role: appRole,
+        plan: appPlan,
+        status: 'active',
+        one_time_pdf_credits: 0,
+        created_at: sbUser.created_at || nowIso,
+        last_login_at: nowIso,
+      })
+      .select('*')
+      .single<ProfileRow>();
 
-    // Ensure baseline subscription row exists in PostgreSQL
-    await this.saveSubscription({
-      id: crypto.randomUUID(),
-      userId: insertedRow.id,
-      planId: insertedRow.plan,
-      billingCycle: 'forever',
-      status: 'active',
-      startDate: nowIso,
-      expiryDate: null,
-      nextBillingDate: null,
-      paymentId: null,
-      gatewaySubscriptionId: null,
-      trialStatus: 'none',
-      cancellationStatus: 'none',
-      autoRenew: false,
-      updatedAt: nowIso,
+    let profileRow: ProfileRow | null = insertRes.data ?? null;
+    if (insertRes.error) {
+      if (!isUniqueViolationError(insertRes.error)) {
+        logServerEvent('error', 'auth.profile_insert_failed', {
+          userId: sbUser.id,
+          email,
+          code: insertRes.error.code ?? 'unknown',
+          message: insertRes.error.message,
+        });
+        throw new DatabasePersistenceError('insert folio_profiles', insertRes.error.message);
+      }
+
+      // 1. Concurrent request for the exact same Supabase user ID -> re-read idempotently
+      const racedRow = assertDbSuccess(
+        await this.supabaseAdmin
+          .from('folio_profiles')
+          .select('*')
+          .eq('id', sbUser.id)
+          .maybeSingle<ProfileRow>(),
+        'read raced folio_profiles'
+      );
+      if (racedRow) {
+        profileRow = racedRow;
+      } else {
+        // 2. Email uniqueness collision: check whether it belongs to another active Auth user or an orphan
+        const emailOwner = assertDbSuccess(
+          await this.supabaseAdmin
+            .from('folio_profiles')
+            .select('id')
+            .eq('email', email)
+            .maybeSingle<{ id: string }>(),
+          'read folio_profiles by email'
+        );
+        logServerEvent('warn', 'auth.profile_email_collision', {
+          userId: sbUser.id,
+          conflictingProfileId: emailOwner?.id ?? 'unknown',
+          email,
+        });
+        return null;
+      }
+    }
+
+    if (!profileRow) {
+      throw new DatabasePersistenceError('insert folio_profiles', 'Expected profile row was not returned.');
+    }
+
+    await this.ensureBaselineSubscription(profileRow.id, profileRow.plan, nowIso);
+    logServerEvent('info', 'auth.supabase_profile_initialized', {
+      userId: profileRow.id,
+      email,
+      plan: profileRow.plan,
     });
 
-    return this.rowToPublicUser(insertedRow);
+    return this.rowToPublicUser(profileRow);
   }
 
   async reconcileSubscriptionExpiry(user: PublicUser): Promise<PublicUser> {

@@ -1,7 +1,7 @@
 # FOLIO AI — MASTER TEST EXECUTION REPORT
 
 **Audit Date:** 2026-12-10  
-**Target Build:** `npm run build` (`tsc -b && tsc -p tsconfig.api.json && vite build` — exit `0`, entry JS `103.60 kB` / `33.33 kB` gzip)
+**Target Build:** `npm run build` (`tsc -b && tsc -p tsconfig.api.json && vite build` — exit `0`, entry JS `107.77 kB` / `34.67 kB` gzip)
 
 ---
 
@@ -9,7 +9,7 @@
 
 | Runner / Tool | Scope Covered | Executed | Passed | Failed | Skipped / Notes |
 |---|---|---:|---:|---:|---|
-| **Vitest v3.2.4 (`12` test files)** | Engine math, parsing boundaries, exports, API security, Razorpay test billing, SaaS lifecycles, Folio AI, JSDOM components, client SDK, 250k scaling, cold-start DB persistence, concurrency, zero spend cap & DB failure handling | 52 tests | **52** | 0 | 0 |
+| **Vitest v3.2.4 (`12` test files)** | Engine math, parsing boundaries, exports, API security, Razorpay test billing, SaaS lifecycles, Folio AI, JSDOM components, client SDK, 250k scaling, cold-start DB persistence, production Supabase auth isolation, recovery & DB failure handling | 53 tests | **53** | 0 | 0 |
 | **Isolated PostgreSQL 19.0 (`PGlite 0.6.3`) (`testing/verify_postgres_004.mjs`)** | Schema baseline (`schema.sql` + `003`, `002` skipped), double idempotent execution of `004`, admin limit preservation, `anon`/`authenticated` RPC lockdown, concurrency, `>9999` unique invoices, zero spending cap, rollback & all 8 RPCs | 20 tables / 8 RPCs | **All PASS** | 0 | Local isolated PostgreSQL WASM (cloud DB untouched) |
 | **Vitest V8 Coverage (`--coverage`)** | Full `src/**` + `api/**` instrumentation | 51 pre-migration-004 tests *(historic coverage snapshot in `QA/vitest-coverage.txt`)* | **51** | 0 | `73.96%` Stmts / `60.40%` Funcs (`api/` `86.16%` Stmts, `api/ai/aiStore.ts` `91.39%` Stmts) |
 | **Playwright (`testing/browser_audit.mjs`) — Cross-Browser** | Live Chrome + Edge (`DOM`, SVG charts, theme persistence, `/pricing`, `/404`, console/page error watch) | 2 browsers | **2** | 0 | Firefox, Safari (`NOT EXECUTED` — browsers absent on Windows host) |

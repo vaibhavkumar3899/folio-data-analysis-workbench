@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Eye, EyeOff, ShieldCheck, UserPlus } from 'lucide-react';
-import { signupWithCredentials, supabaseConfigured, type UserProfile } from '../lib/supabase';
+import {
+  isSupabaseAuthActive,
+  resendVerificationEmail,
+  signupWithCredentials,
+  supabaseConfigured,
+  type UserProfile,
+} from '../lib/supabase';
 
 interface SignupProps {
   onSuccess: (user: UserProfile) => void;
@@ -25,7 +31,10 @@ export const Signup: React.FC<SignupProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const usingSupabaseAuth = supabaseConfigured || isSupabaseAuthActive();
 
   const rules: PasswordRule[] = useMemo(
     () => [
@@ -84,12 +93,27 @@ export const Signup: React.FC<SignupProps> = ({
     }
   };
 
+  const handleResendVerification = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || resending) return;
+    setError(null);
+    setResending(true);
+    try {
+      await resendVerificationEmail(cleanEmail);
+      setVerificationNotice('Verification email resent. Please check your inbox and spam folder.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to resend verification email.');
+    } finally {
+      setResending(false);
+    }
+  };
+
   return (
     <div className="auth-shell">
       <div className="panel auth-card">
         <div className="auth-header">
           <div className="landing-eyebrow">
-            Folio · {supabaseConfigured ? 'Supabase PKCE Auth' : 'Verified Account Registration'}
+            Folio · {usingSupabaseAuth ? 'Supabase PKCE Auth' : 'Verified Account Registration'}
           </div>
           <h1 className="auth-title">Create your analyst account</h1>
           <p className="panel-sub" style={{ margin: 0 }}>
@@ -194,7 +218,18 @@ export const Signup: React.FC<SignupProps> = ({
 
           {verificationNotice && (
             <div className="success-banner" role="status" style={{ marginBottom: 14 }}>
-              {verificationNotice}
+              <div>{verificationNotice}</div>
+              {usingSupabaseAuth && (
+                <button
+                  type="button"
+                  className="inline-link-btn"
+                  disabled={resending}
+                  onClick={() => void handleResendVerification()}
+                  style={{ marginTop: 6 }}
+                >
+                  {resending ? 'Sending verification email…' : 'Resend verification email'}
+                </button>
+              )}
             </div>
           )}
 

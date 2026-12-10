@@ -9,8 +9,10 @@ import {
   generateCsrfToken,
   getClientIp,
   getSigningSecret,
+  isProductionEnvironment,
   isSecureRequest,
   isSigningSecretConfigured,
+  logServerEvent,
   parseCookies,
   rateLimiter,
   readRawBody,
@@ -48,11 +50,52 @@ function sanitizeCsvField(raw: string): string {
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
+function isLocalAuthAllowed(): boolean {
+  if (store.isSupabaseAdminConfigured()) return false;
+  if (isProductionEnvironment()) return false;
+  return true;
+}
+
+function getPublicSupabaseRuntimeConfig(): {
+  supabaseUrl: string | null;
+  supabaseAnonKey: string | null;
+  supabaseConfigured: boolean;
+} {
+  const url = (process.env.VITE_SUPABASE_URL?.trim() || process.env.SUPABASE_URL?.trim() || '');
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY?.trim() || process.env.SUPABASE_ANON_KEY?.trim() || '');
+  if (!url || !anonKey) {
+    return { supabaseUrl: null, supabaseAnonKey: null, supabaseConfigured: false };
+  }
+  if (url.includes('your-project') || anonKey.includes('your-anon-key')) {
+    return { supabaseUrl: null, supabaseAnonKey: null, supabaseConfigured: false };
+  }
+  // Never serve a secret or service-role key via public config endpoint
+  if (/^sb_secret_/i.test(anonKey)) {
+    return { supabaseUrl: null, supabaseAnonKey: null, supabaseConfigured: false };
+  }
+  try {
+    const parsed = new URL(url);
+    const validScheme = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && parsed.hostname === 'localhost');
+    if (!validScheme) {
+      return { supabaseUrl: null, supabaseAnonKey: null, supabaseConfigured: false };
+    }
+    return { supabaseUrl: url, supabaseAnonKey: anonKey, supabaseConfigured: true };
+  } catch {
+    return { supabaseUrl: null, supabaseAnonKey: null, supabaseConfigured: false };
+  }
+}
+
 async function resolveAuthenticatedUser(req: IncomingMessage): Promise<PublicUser | null> {
+  const supabaseMode = store.isSupabaseAdminConfigured();
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
     if (token) {
+      if (supabaseMode) {
+        const sbUser = await store.verifySupabaseBearer(token);
+        if (sbUser) return sbUser;
+        return null;
+      }
       const claims = verifySessionToken(token);
       if (claims) {
         const user = await store.getUserById(claims.sub);
@@ -61,9 +104,11 @@ async function resolveAuthenticatedUser(req: IncomingMessage): Promise<PublicUse
         }
         return null;
       }
-      const sbUser = await store.verifySupabaseBearer(token);
-      if (sbUser) return sbUser;
     }
+  }
+
+  if (supabaseMode || isProductionEnvironment()) {
+    return null;
   }
 
   const cookies = parseCookies(req);
@@ -129,13 +174,29 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
   try {
     // 1. Health & security posture summary
     if (pathname === '/api/health' && method === 'GET') {
+      const pubSb = getPublicSupabaseRuntimeConfig();
       sendJson(res, 200, {
         ok: true,
         service: 'folio-workbench-api',
         authMode: store.isSupabaseAdminConfigured() ? 'supabase+postgres' : 'local-hmac',
+        localAuthAllowed: isLocalAuthAllowed(),
+        frontendSupabaseEnvConfigured: pubSb.supabaseConfigured,
         razorpayMode: process.env.RAZORPAY_KEY_ID?.startsWith('rzp_live_') ? 'live' : 'test_or_sandbox',
         internationalPaymentsEnabled: process.env.ENABLE_INTERNATIONAL_PAYMENTS === 'true',
         timestamp: new Date().toISOString(),
+      });
+      return true;
+    }
+
+    // 1b. Public browser-safe auth runtime config (never returns service role or secrets)
+    if (pathname === '/api/auth/config' && method === 'GET') {
+      const pubSb = getPublicSupabaseRuntimeConfig();
+      sendJson(res, 200, {
+        authMode: store.isSupabaseAdminConfigured() ? 'supabase+postgres' : 'local-hmac',
+        localAuthAllowed: isLocalAuthAllowed(),
+        supabaseConfigured: pubSb.supabaseConfigured,
+        supabaseUrl: pubSb.supabaseUrl,
+        supabaseAnonKey: pubSb.supabaseAnonKey,
       });
       return true;
     }
@@ -171,8 +232,33 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       return true;
     }
 
-    // 4. Sign up (always assigns analyst role & free plan)
+    // 4. Sign up (local dev/test only; always blocked in production or Supabase mode)
     if (pathname === '/api/auth/signup' && method === 'POST') {
+      if (!isLocalAuthAllowed()) {
+        const supabaseActive = store.isSupabaseAdminConfigured();
+        logServerEvent('warn', 'auth.local_signup_blocked', {
+          supabaseActive,
+          production: isProductionEnvironment(),
+          ip,
+        });
+        await store.recordAudit({
+          action: 'auth.local_disabled',
+          actorId: null,
+          actorEmail: null,
+          ip,
+          outcome: 'blocked',
+          detail: supabaseActive
+            ? 'Blocked local /api/auth/signup while Supabase Authentication is active.'
+            : 'Blocked local /api/auth/signup in production without Supabase configuration.',
+        });
+        sendJson(res, supabaseActive ? 403 : 503, {
+          error: supabaseActive
+            ? 'Direct local signup is disabled because Supabase Authentication is active. Please refresh the page and try again.'
+            : 'Authentication service is unavailable until Supabase is configured.',
+        });
+        return true;
+      }
+
       const signupLimit = rateLimiter.check(`signup:${ip}`, 5, 15 * 60_000);
       if (!signupLimit.allowed) {
         res.setHeader('Retry-After', String(signupLimit.retryAfterSec));
@@ -266,8 +352,33 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       return true;
     }
 
-    // 5. Login
+    // 5. Login (local dev/test only; always blocked in production or Supabase mode)
     if (pathname === '/api/auth/login' && method === 'POST') {
+      if (!isLocalAuthAllowed()) {
+        const supabaseActive = store.isSupabaseAdminConfigured();
+        logServerEvent('warn', 'auth.local_login_blocked', {
+          supabaseActive,
+          production: isProductionEnvironment(),
+          ip,
+        });
+        await store.recordAudit({
+          action: 'auth.local_disabled',
+          actorId: null,
+          actorEmail: null,
+          ip,
+          outcome: 'blocked',
+          detail: supabaseActive
+            ? 'Blocked local /api/auth/login while Supabase Authentication is active.'
+            : 'Blocked local /api/auth/login in production without Supabase configuration.',
+        });
+        sendJson(res, supabaseActive ? 403 : 503, {
+          error: supabaseActive
+            ? 'Direct local login is disabled because Supabase Authentication is active. Please refresh the page and sign in again.'
+            : 'Authentication service is unavailable until Supabase is configured.',
+        });
+        return true;
+      }
+
       const body = await readSafeJsonBody(req);
       const email = sanitizeEmail(body.email);
       const password = typeof body.password === 'string' ? body.password : '';
@@ -1946,6 +2057,11 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     return true;
   } catch (err) {
     if (err instanceof DatabasePersistenceError) {
+      logServerEvent('error', 'api.db_persistence_error', {
+        method,
+        pathname,
+        detail: err.causeMessage || err.message,
+      });
       sendJson(res, err.statusCode, { error: 'Database persistence error. Please try again.' });
       return true;
     }
@@ -1953,6 +2069,14 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
       typeof err === 'object' && err !== null && 'statusCode' in err
         ? Number((err as { statusCode: unknown }).statusCode) || 500
         : 500;
+    if (statusCode >= 500) {
+      logServerEvent('error', 'api.unhandled_error', {
+        method,
+        pathname,
+        statusCode,
+        detail: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
     const message =
       statusCode >= 400 && statusCode < 500 && err instanceof Error
         ? err.message

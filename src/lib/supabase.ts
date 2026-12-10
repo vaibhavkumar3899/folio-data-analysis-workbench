@@ -247,6 +247,7 @@ const rawSupabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | u
 function isValidSupabaseConfig(url: string, key: string): boolean {
   if (!url || !key) return false;
   if (url.includes('your-project') || key.includes('your-anon-key')) return false;
+  if (/^sb_secret_/i.test(key)) return false;
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && parsed.hostname === 'localhost');
@@ -270,9 +271,108 @@ const defaultSupabaseClient: SupabaseClient | null = supabaseConfigured
 
 export let supabase: SupabaseClient | null = defaultSupabaseClient;
 
+interface AuthRuntimeResolution {
+  client: SupabaseClient | null;
+  authMode: 'supabase+postgres' | 'local-hmac';
+  localAuthAllowed: boolean;
+}
+
+let cachedRuntimeConfig: AuthRuntimeResolution | null = null;
+let inflightRuntimePromise: Promise<AuthRuntimeResolution> | null = null;
+
+function isLocalDevOrTestHost(): boolean {
+  if (import.meta.env.MODE === 'test' || import.meta.env.DEV) return true;
+  if (typeof window === 'undefined') return true;
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1';
+}
+
+export function isSupabaseAuthActive(): boolean {
+  return supabase !== null;
+}
+
 export function setSupabaseClientForTests(client: SupabaseClient | null): void {
   if (import.meta.env.MODE !== 'test') return;
   supabase = client;
+  cachedRuntimeConfig = null;
+  inflightRuntimePromise = null;
+}
+
+async function resolveAuthRuntime(): Promise<AuthRuntimeResolution> {
+  if (supabase) {
+    return { client: supabase, authMode: 'supabase+postgres', localAuthAllowed: false };
+  }
+  if (import.meta.env.MODE !== 'test' && cachedRuntimeConfig) {
+    return cachedRuntimeConfig;
+  }
+  if (inflightRuntimePromise) {
+    return inflightRuntimePromise;
+  }
+
+  inflightRuntimePromise = (async (): Promise<AuthRuntimeResolution> => {
+    try {
+      const res = await fetch('/api/auth/config', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const cfg = (await res.json()) as {
+          authMode?: 'supabase+postgres' | 'local-hmac';
+          localAuthAllowed?: boolean;
+          supabaseConfigured?: boolean;
+          supabaseUrl?: string | null;
+          supabaseAnonKey?: string | null;
+        };
+        if (
+          cfg.supabaseConfigured &&
+          cfg.supabaseUrl &&
+          cfg.supabaseAnonKey &&
+          isValidSupabaseConfig(cfg.supabaseUrl, cfg.supabaseAnonKey)
+        ) {
+          supabase = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+            auth: {
+              flowType: 'pkce',
+              autoRefreshToken: true,
+              persistSession: true,
+              detectSessionInUrl: true,
+            },
+          });
+          const resolved: AuthRuntimeResolution = {
+            client: supabase,
+            authMode: 'supabase+postgres',
+            localAuthAllowed: false,
+          };
+          cachedRuntimeConfig = resolved;
+          return resolved;
+        }
+        if (cfg.authMode === 'supabase+postgres' || cfg.authMode === 'local-hmac') {
+          const resolved: AuthRuntimeResolution = {
+            client: null,
+            authMode: cfg.authMode,
+            localAuthAllowed: Boolean(cfg.localAuthAllowed) && isLocalDevOrTestHost(),
+          };
+          if (import.meta.env.MODE !== 'test') cachedRuntimeConfig = resolved;
+          return resolved;
+        }
+      }
+    } catch {
+      // Fall through cleanly
+    } finally {
+      inflightRuntimePromise = null;
+    }
+
+    if (isLocalDevOrTestHost() && import.meta.env.MODE === 'test') {
+      return { client: null, authMode: 'local-hmac', localAuthAllowed: true };
+    }
+    return {
+      client: null,
+      authMode: 'supabase+postgres',
+      localAuthAllowed: isLocalDevOrTestHost(),
+    };
+  })();
+
+  return inflightRuntimePromise;
 }
 
 let cachedCsrfToken: string | null = null;
@@ -535,6 +635,7 @@ export async function fetchCurrentSession(): Promise<{
   organization: OrganizationRecord | null;
   ai?: AiStatusPayload;
 }> {
+  await resolveAuthRuntime();
   return apiFetch('/api/auth/me', { method: 'GET' });
 }
 
@@ -551,9 +652,14 @@ export async function loginWithCredentials(
   email: string,
   password: string
 ): Promise<{ user: UserProfile }> {
-  if (supabase) {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  const runtime = await resolveAuthRuntime();
+  const activeClient = runtime.client;
+  if (activeClient) {
+    const { data, error } = await activeClient.auth.signInWithPassword({ email, password });
     if (error || !data.session) {
+      if (error && /email not confirmed/i.test(error.message || '')) {
+        throw new Error('Please confirm your email address via the verification link sent to your inbox before signing in.');
+      }
       throw new Error('Invalid email or password.');
     }
     const me = await apiFetch<{ user: UserProfile | null }>('/api/auth/me', {
@@ -561,10 +667,16 @@ export async function loginWithCredentials(
       headers: { Authorization: `Bearer ${data.session.access_token}` },
     });
     if (!me.user) {
-      await supabase.auth.signOut();
+      await activeClient.auth.signOut();
       throw new Error('Unable to verify account session.');
     }
     return { user: me.user };
+  }
+
+  if (!runtime.localAuthAllowed) {
+    throw new Error(
+      'Supabase Authentication is not configured in this build. Please verify VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Vercel and redeploy.'
+    );
   }
 
   const res = await apiFetch<{ user: UserProfile; csrfToken?: string }>('/api/auth/login', {
@@ -580,13 +692,27 @@ export async function signupWithCredentials(
   email: string,
   password: string
 ): Promise<{ user: UserProfile | null; requiresEmailVerification?: boolean }> {
-  if (supabase) {
-    const { data, error } = await supabase.auth.signUp({
+  const runtime = await resolveAuthRuntime();
+  const activeClient = runtime.client;
+  if (activeClient) {
+    const redirectOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const { data, error } = await activeClient.auth.signUp({
       email,
       password,
-      options: { data: { full_name: name } },
+      options: {
+        data: { full_name: name },
+        ...(redirectOrigin ? { emailRedirectTo: redirectOrigin } : {}),
+      },
     });
     if (error) {
+      const code = (error as { code?: string; status?: number }).code || '';
+      const status = (error as { status?: number }).status;
+      if (status === 429 || /rate limit|over_email_send_rate_limit/i.test(`${code} ${error.message}`)) {
+        throw new Error('Too many verification emails requested. Please wait a few minutes and try again.');
+      }
+      if (/error sending confirmation|smtp|unexpected_failure/i.test(error.message || '')) {
+        throw new Error('Unable to send verification email right now. Please try again shortly or contact support.');
+      }
       throw new Error('Unable to create account with the provided details.');
     }
     // Supabase obfuscates duplicate-email signups when email confirmation is enabled
@@ -601,7 +727,17 @@ export async function signupWithCredentials(
       method: 'GET',
       headers: { Authorization: `Bearer ${data.session.access_token}` },
     });
+    if (!me.user) {
+      await activeClient.auth.signOut().catch(() => {});
+      throw new Error('Unable to initialize your analyst account.');
+    }
     return { user: me.user };
+  }
+
+  if (!runtime.localAuthAllowed) {
+    throw new Error(
+      'Supabase Authentication is not configured in this build. Please verify VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Vercel and redeploy.'
+    );
   }
 
   const res = await apiFetch<{ user: UserProfile; csrfToken?: string }>('/api/auth/signup', {
@@ -612,9 +748,75 @@ export async function signupWithCredentials(
   return { user: res.user };
 }
 
+export async function resendVerificationEmail(email: string): Promise<void> {
+  const runtime = await resolveAuthRuntime();
+  if (!runtime.client) {
+    throw new Error('Email verification is only required when Supabase Authentication is active.');
+  }
+  const redirectOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const { error } = await runtime.client.auth.resend({
+    type: 'signup',
+    email,
+    options: redirectOrigin ? { emailRedirectTo: redirectOrigin } : undefined,
+  });
+  if (error) {
+    if (/rate limit|over_email_send_rate_limit/i.test(error.message || '')) {
+      throw new Error('Please wait a few minutes before requesting another verification email.');
+    }
+    throw new Error('Unable to resend verification email right now.');
+  }
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const runtime = await resolveAuthRuntime();
+  if (!runtime.client) {
+    throw new Error('Password reset requires Supabase Authentication to be configured.');
+  }
+  const redirectTo =
+    typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined;
+  const { error } = await runtime.client.auth.resetPasswordForEmail(
+    email,
+    redirectTo ? { redirectTo } : undefined
+  );
+  if (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 429 || /rate limit|over_email_send_rate_limit/i.test(error.message || '')) {
+      throw new Error('Too many password reset requests. Please wait a few minutes before retrying.');
+    }
+    throw new Error('Unable to send password reset email right now.');
+  }
+}
+
+export async function updateAuthenticatedPassword(newPassword: string): Promise<void> {
+  const runtime = await resolveAuthRuntime();
+  if (!runtime.client) {
+    throw new Error('Password reset requires Supabase Authentication to be configured.');
+  }
+  const { error } = await runtime.client.auth.updateUser({ password: newPassword });
+  if (error) {
+    throw new Error(error.message || 'Unable to update password.');
+  }
+}
+
+export async function subscribeToAuthStateChanges(
+  handler: (event: string) => void
+): Promise<() => void> {
+  const runtime = await resolveAuthRuntime();
+  if (!runtime.client || typeof runtime.client.auth.onAuthStateChange !== 'function') {
+    return () => {};
+  }
+  const { data } = runtime.client.auth.onAuthStateChange((event) => {
+    handler(event);
+  });
+  return () => {
+    data?.subscription?.unsubscribe();
+  };
+}
+
 export async function logoutSession(): Promise<void> {
-  if (supabase) {
-    await supabase.auth.signOut();
+  const runtime = await resolveAuthRuntime();
+  if (runtime.client) {
+    await runtime.client.auth.signOut();
   }
   await apiFetch('/api/auth/logout', { method: 'POST' });
 }

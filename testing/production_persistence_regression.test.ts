@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { aiStore } from '../api/ai/aiStore';
 import vercelHandler from '../api/index';
-import { rateLimiter } from '../api/security';
+import { logServerEvent, rateLimiter } from '../api/security';
 import { store } from '../api/store';
+import { Login } from '../src/components/Login';
 import { Signup } from '../src/components/Signup';
 import { SupportAndLegalView } from '../src/components/SupportAndLegalView';
 import { getLegalConfig, getUnconfiguredLegalFields } from '../src/config/legal';
@@ -80,6 +81,13 @@ describe('Production Persistence, Concurrency, Auth Isolation & Launch Readiness
     aiStore.resetForTests();
     rateLimiter.reset();
     delete process.env.RAZORPAY_WEBHOOK_SECRET;
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_ANON_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.VITE_SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_ANON_KEY;
   });
 
   it('isolates automated tests from production Supabase env vars and verifies mocked Supabase Auth (duplicate email, email confirmation, errors)', async () => {
@@ -750,5 +758,217 @@ describe('Production Persistence, Concurrency, Auth Isolation & Launch Readiness
       const couponRow = harness.tables.get('folio_promo_codes')!.find((r) => r.code === 'PRO199');
       expect(couponRow?.redemptions_count).toBe(1);
     });
+  });
+
+  it('blocks local /api/auth/signup and /api/auth/login in production/Supabase mode, never leaks secrets via /api/auth/config or logs, heals partial profiles, and supports verification & password reset', async () => {
+    // 1. Sanitized server logger strips passwords, tokens, API keys, JWTs, and masks emails
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    logServerEvent('error', 'auth.diagnostic_test', {
+      email: 'alice.analyst@company.com',
+      password: 'SuperSecretPassword!99',
+      token: 'eyJhbGciOiJIUzI1NiJ9.payload.signature',
+      apiKey: 'sb_secret_1234567890abcdef',
+      detail: 'Failed using Bearer tok_1234567890 and sb_secret_abcd123456789',
+    });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = String(errorSpy.mock.calls[0]?.[0] || '');
+    expect(logged).not.toContain('SuperSecretPassword!99');
+    expect(logged).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+    expect(logged).not.toContain('sb_secret_');
+    expect(logged).not.toContain('tok_1234567890');
+    expect(logged).toContain('a***@company.com');
+    expect(logged).toContain('[REDACTED]');
+    errorSpy.mockRestore();
+
+    // 2. When Supabase Admin is configured, /api/auth/signup & /api/auth/login must NEVER create ephemeral local users
+    const harness = createMockSupabaseHarness();
+    store.setSupabaseAdminForTests(harness.client);
+    process.env.SUPABASE_URL = 'https://testproj.supabase.co';
+    process.env.VITE_SUPABASE_ANON_KEY = 'sb_secret_should_never_be_exposed';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_real_service_role_key_hidden';
+
+    await withApiServer(async (baseUrl) => {
+      const { csrfToken, cookieHeader } = await getCsrfPair(baseUrl);
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': csrfToken,
+        Cookie: cookieHeader,
+      };
+
+      // /api/auth/config MUST reject secret-prefixed keys and report localAuthAllowed: false
+      const badCfgRes = await fetch(`${baseUrl}/api/auth/config`);
+      expect(badCfgRes.status).toBe(200);
+      const badCfg = (await badCfgRes.json()) as {
+        authMode: string;
+        localAuthAllowed: boolean;
+        supabaseConfigured: boolean;
+        supabaseAnonKey: string | null;
+      };
+      expect(badCfg.authMode).toBe('supabase+postgres');
+      expect(badCfg.localAuthAllowed).toBe(false);
+      expect(badCfg.supabaseConfigured).toBe(false);
+      expect(badCfg.supabaseAnonKey).toBeNull();
+
+      const blockedSignup = await fetch(`${baseUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'Prod Test User',
+          email: 'prod.user@example.com',
+          password: 'StrongPassword!123',
+        }),
+      });
+      expect(blockedSignup.status).toBe(403);
+      expect(store.getLocalUserByEmail('prod.user@example.com')).toBeNull();
+
+      const blockedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          email: 'prod.user@example.com',
+          password: 'StrongPassword!123',
+        }),
+      });
+      expect(blockedLogin.status).toBe(403);
+
+      // 3. Frontend guard: if localAuthAllowed=false and Supabase cannot initialize, must NOT call /api/auth/signup
+      const origFetch = globalThis.fetch;
+      const calledUrls: string[] = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const raw = typeof input === 'string' ? input : (input as Request).url;
+        calledUrls.push(raw);
+        if (raw.startsWith('/')) return origFetch(`${baseUrl}${raw}`, init);
+        return origFetch(input, init);
+      });
+      sbClient.setSupabaseClientForTests(null);
+      await expect(
+        sbClient.signupWithCredentials('Prod User', 'prod2@example.com', 'StrongPassword!123')
+      ).rejects.toThrow('Supabase Authentication is not configured');
+      expect(calledUrls.some((u) => u.includes('/api/auth/signup'))).toBe(false);
+      vi.restoreAllMocks();
+
+      // 4. Production without Supabase configured also blocks /api/auth/signup with 503
+      delete process.env.SUPABASE_URL;
+      delete process.env.VITE_SUPABASE_ANON_KEY;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      store.resetForTests();
+      process.env.VERCEL_ENV = 'production';
+      const unconfiguredProdSignup = await fetch(`${baseUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'No Sb User',
+          email: 'nosb@example.com',
+          password: 'StrongPassword!123',
+        }),
+      });
+      expect(unconfiguredProdSignup.status).toBe(503);
+      delete process.env.VERCEL_ENV;
+
+      // 5. Partial account recovery + Free subscription guarantee + concurrent first-login /api/auth/me
+      store.setSupabaseAdminForTests(harness.client);
+      const userId = '77777777-7777-4777-8777-777777777777';
+      harness.registerAuthToken('jwt-partial', {
+        id: userId,
+        email: 'partial.user@example.com',
+        created_at: new Date().toISOString(),
+        user_metadata: { full_name: 'Partial User' },
+        app_metadata: { role: 'analyst', plan: 'free' },
+      });
+      // Seed profile row WITHOUT subscription row to simulate partial creation
+      harness.tables.get('folio_profiles')!.push({
+        id: userId,
+        email: 'partial.user@example.com',
+        name: 'Partial User',
+        role: 'analyst',
+        plan: 'free',
+        status: 'active',
+        organization_id: null,
+        one_time_pdf_credits: 0,
+        created_at: new Date().toISOString(),
+        last_login_at: null,
+      });
+
+      const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: 'Bearer jwt-partial' },
+      });
+      expect(meRes.status).toBe(200);
+      const meJson = (await meRes.json()) as {
+        user: { id: string; plan: string };
+        subscription: { planId: string; status: string };
+      };
+      expect(meJson.user.id).toBe(userId);
+      expect(meJson.user.plan).toBe('free');
+      expect(meJson.subscription.planId).toBe('free');
+      expect(meJson.subscription.status).toBe('active');
+    });
+
+    // 6. Verify Supabase Auth registration, resend verification, SMTP/rate-limit handling, password reset & recovery UI
+    const signUp = vi.fn();
+    const resend = vi.fn().mockResolvedValue({ error: null });
+    const resetPasswordForEmail = vi.fn().mockResolvedValue({ error: null });
+    const updateUser = vi.fn().mockResolvedValue({ error: null });
+    const signOut = vi.fn().mockResolvedValue({ error: null });
+    const getSession = vi.fn().mockResolvedValue({ data: { session: null } });
+
+    sbClient.setSupabaseClientForTests({
+      auth: { signUp, resend, resetPasswordForEmail, updateUser, signOut, getSession },
+    } as never);
+
+    signUp.mockResolvedValueOnce({
+      data: null,
+      error: { status: 429, code: 'over_email_send_rate_limit', message: 'Email rate limit exceeded' },
+    });
+    await expect(
+      sbClient.signupWithCredentials('Rate User', 'rate@example.com', 'StrongPass!123')
+    ).rejects.toThrow('Too many verification emails requested');
+
+    signUp.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'Error sending confirmation email' },
+    });
+    await expect(
+      sbClient.signupWithCredentials('Smtp User', 'smtp@example.com', 'StrongPass!123')
+    ).rejects.toThrow('Unable to send verification email right now');
+
+    await sbClient.resendVerificationEmail('pending@example.com');
+    expect(resend).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'signup', email: 'pending@example.com' })
+    );
+
+    const loginMount = mount(
+      React.createElement(Login, {
+        onSuccess: () => {},
+        onNavigateSignup: () => {},
+        onCancel: () => {},
+      })
+    );
+    cleanups.push(loginMount.unmount);
+
+    const forgotBtn = Array.from(loginMount.container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Forgot password?')
+    )!;
+    act(() => forgotBtn.click());
+    const resetInput = loginMount.container.querySelector('#reset-email') as HTMLInputElement;
+    const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      inputSetter.call(resetInput, 'recover@example.com');
+      resetInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      loginMount.container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(resetPasswordForEmail).toHaveBeenCalledWith(
+      'recover@example.com',
+      expect.objectContaining({ redirectTo: expect.stringContaining('/login') })
+    );
+    expect(loginMount.container.textContent).toContain('password reset link has been sent');
+
+    await sbClient.updateAuthenticatedPassword('NewStrongPass!999');
+    expect(updateUser).toHaveBeenCalledWith({ password: 'NewStrongPass!999' });
+
+    await sbClient.logoutSession().catch(() => {});
+    expect(signOut).toHaveBeenCalled();
   });
 });

@@ -481,3 +481,78 @@ export function sanitizeDisplayName(raw: unknown): string {
     .trim()
     .slice(0, 80);
 }
+
+export function isProductionEnvironment(): boolean {
+  return (
+    process.env.VERCEL_ENV === 'production' ||
+    process.env.VERCEL === '1' ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
+export function maskEmailForLog(email: string | null | undefined): string {
+  if (!email || typeof email !== 'string') return 'unknown';
+  const trimmed = email.trim().toLowerCase();
+  const at = trimmed.indexOf('@');
+  if (at <= 0) return '***';
+  const local = trimmed.slice(0, at);
+  const domain = trimmed.slice(at + 1);
+  return `${local[0]}***@${domain}`;
+}
+
+export function redactSensitiveText(text: string): string {
+  return text
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:sb_secret|sb_publishable|rzp_live|rzp_test|AIza|sk-ant|sk-)[A-Za-z0-9\-_]{8,}\b/g, '[REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\b/g, '[REDACTED_JWT]')
+    .slice(0, 400);
+}
+
+const SENSITIVE_LOG_KEY_RE = /(password|token|secret|authorization|cookie|apikey|api_key|service_role|anon_key|signature|key)/i;
+
+function sanitizeLogMeta(meta?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!meta) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(meta)) {
+    if (SENSITIVE_LOG_KEY_RE.test(key)) {
+      out[key] = '[REDACTED]';
+    } else if (key.toLowerCase().includes('email') && typeof val === 'string') {
+      out[key] = maskEmailForLog(val);
+    } else if (typeof val === 'string') {
+      out[key] = redactSensitiveText(val);
+    } else if (
+      typeof val === 'number' ||
+      typeof val === 'boolean' ||
+      val === null ||
+      val === undefined
+    ) {
+      out[key] = val;
+    } else if (val instanceof Error) {
+      out[key] = redactSensitiveText(val.message);
+    } else {
+      out[key] = redactSensitiveText(String(val));
+    }
+  }
+  return out;
+}
+
+export function logServerEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  meta?: Record<string, unknown>
+): void {
+  const payload = {
+    ts: new Date().toISOString(),
+    level,
+    event,
+    ...(meta ? { meta: sanitizeLogMeta(meta) } : {}),
+  };
+  const line = JSON.stringify(payload);
+  if (level === 'error') {
+    console.error(line);
+  } else if (level === 'warn') {
+    console.warn(line);
+  } else {
+    console.info(line);
+  }
+}

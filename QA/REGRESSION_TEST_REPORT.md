@@ -1,7 +1,7 @@
 # FOLIO AI — REGRESSION TEST REPORT
 
 **Date:** 2026-12-10  
-**Scope:** Full regression pass executed AFTER final source, schema, bundle, and dependency edits (`npm run build` exit `0`, `npm test`: `52/52` Vitest tests + isolated PostgreSQL 19.0 / `PGlite 0.6.3` 8-RPC suite PASS, `testing/browser_audit.mjs`, `testing/load_and_perf_benchmark.mjs`, `npm audit --omit=dev`).
+**Scope:** Full regression pass executed AFTER final source, schema, bundle, and dependency edits (`npm run build` exit `0`, `npm test`: `53/53` Vitest tests + isolated PostgreSQL 19.0 / `PGlite 0.6.3` 8-RPC suite PASS, `testing/browser_audit.mjs`, `testing/load_and_perf_benchmark.mjs`, `npm audit --omit=dev`).
 
 ---
 
@@ -27,5 +27,6 @@
 | Partial in-memory stores & silent DB error swallowing (`store.ts`, `aiStore.ts`, `router.ts`) | `BUG-016` | `testing/production_persistence_regression.test.ts` (cold start, atomic concurrency, 503 failure test) | **PASS** |
 | `xlsx@0.18.5` high CVEs & `1.17 MB` monolithic JS chunk + configurable legal placeholders | `BUG-017` | `testing/production_persistence_regression.test.ts` + `npm audit --omit=dev` + `npm run build` | **PASS** |
 | Migration `004` PL/pgSQL ambiguity, `>9999` invoice truncation, `AI_MONTHLY_SPENDING_LIMIT_INR=0` semantics, global AI spend race, single-TX payment settlement & RPC permissions | `MIG-004` | `testing/verify_postgres_004.mjs` (`PostgreSQL 19.0` / `PGlite 0.6.3`) + `testing/production_persistence_regression.test.ts` | **PASS** |
+| Production Vercel signup falling back to `/api/auth/signup` (`409`), local auth enabled in `supabase+postgres` mode, runtime `/api/auth/config` hydration, partial profile/subscription healing, password reset & verification resend | `BUG-018` | `testing/production_persistence_regression.test.ts` + `testing/client_integration.test.ts` | **PASS** |
 
-**Overall Final Regression Result:** **52 / 52** Vitest tests (`12 / 12` files) + **PostgreSQL 19.0 (`PGlite 0.6.3`)** 20-table / 8-RPC verification PASS; **3 / 3** Playwright Chrome E2E journeys PASS; **6 / 6** WCAG views PASS (`0` violations); **2 / 2** Browsers (Chrome & Edge) PASS; **0** production dependency vulnerabilities.
+**Overall Final Regression Result:** **53 / 53** Vitest tests (`12 / 12` files) + **PostgreSQL 19.0 (`PGlite 0.6.3`)** 20-table / 8-RPC verification PASS; **3 / 3** Playwright Chrome E2E journeys PASS; **6 / 6** WCAG views PASS (`0` violations); **2 / 2** Browsers (Chrome & Edge) PASS; **0** production dependency vulnerabilities.

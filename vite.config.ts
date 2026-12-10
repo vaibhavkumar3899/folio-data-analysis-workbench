@@ -32,8 +32,33 @@ function folioApiDevPlugin(): Plugin {
   };
 }
 
+function folioBuildEnvDiagnosticPlugin(): Plugin {
+  let isBuild = false;
+  return {
+    name: 'folio-build-env-diagnostic',
+    configResolved(config) {
+      isBuild = config.command === 'build';
+    },
+    buildStart() {
+      if (!isBuild || process.env.VERCEL !== '1') return;
+      const hasUrl = Boolean(process.env.VITE_SUPABASE_URL?.trim());
+      const hasAnon = Boolean(process.env.VITE_SUPABASE_ANON_KEY?.trim());
+      if (!hasUrl || !hasAnon) {
+        console.warn(
+          `[folio-build] Missing Vercel build env variable(s): ${[
+            !hasUrl ? 'VITE_SUPABASE_URL' : null,
+            !hasAnon ? 'VITE_SUPABASE_ANON_KEY' : null,
+          ]
+            .filter(Boolean)
+            .join(', ')}. Configure both in Vercel Project Settings -> Environment Variables (Production + Preview) and trigger a fresh redeploy.`
+        );
+      }
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), folioApiDevPlugin()],
+  plugins: [react(), folioApiDevPlugin(), folioBuildEnvDiagnosticPlugin()],
   server: {
     host: '127.0.0.1',
   },

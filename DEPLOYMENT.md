@@ -75,12 +75,14 @@ Never commit `.env` or `.env.local` to GitHub, and **never** expose server secre
 | `AI_MONTHLY_SPENDING_LIMIT_INR` | Optional | Global monthly external AI spending cap in INR (default `5000`; `0` disables paid external AI spending while keeping zero-cost local analytics enabled) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | Optional | External LLM provider key (server-only) |
 
-### Public Browser Variables (`VITE_*` — Embedded in Frontend Build)
+### Public Browser Variables (`VITE_*` — Embedded at Build Time in Vercel)
+
+> **Important:** Vite embeds `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` **when `npm run build` executes**, not lazily later unless updated before building. If you add or edit any `VITE_*` variable in Vercel Project Settings, you **must trigger a fresh Redeploy (with Build Cache unchecked)** so `dist/` picks it up. Set both variables across **Production** and **Preview** scopes. As an extra safeguard, `GET /api/auth/config` can also hydrate the browser client from runtime `VITE_SUPABASE_URL`/`SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY`/`SUPABASE_ANON_KEY` (never `SUPABASE_SERVICE_ROLE_KEY`).
 
 | Variable | Required | Notes |
 |---|---|---|
-| `VITE_SUPABASE_URL` | **Yes** | Same Supabase project URL |
-| `VITE_SUPABASE_ANON_KEY` | **Yes** | Supabase public `anon` key only (protected by RLS) |
+| `VITE_SUPABASE_URL` | **Yes** | Same Supabase project URL (`https://<ref>.supabase.co`) |
+| `VITE_SUPABASE_ANON_KEY` | **Yes** | Supabase public `anon` or `sb_publishable_...` key only (protected by RLS) |
 | `VITE_LEGAL_ENTITY_NAME` | Before launch | Registered business / company legal name |
 | `VITE_LEGAL_BUSINESS_ADDRESS` | Before launch | Registered office address |
 | `VITE_SUPPORT_EMAIL` | Before launch | Customer support email |
@@ -113,9 +115,12 @@ Never commit `.env` or `.env.local` to GitHub, and **never** expose server secre
 2. Connect your Git repository in Vercel (or run `vercel --prod` after testing in preview).
 3. Configure all required environment variables in **Vercel -> Project Settings -> Environment Variables**.
 4. In **Supabase -> Authentication -> URL Configuration**:
-   - Set **Site URL** to your production Vercel URL (`https://your-domain.vercel.app`).
-   - Add Redirect URLs for `/login`, `/signup`, `/` on your Vercel preview & production domains.
-5. In **Razorpay Dashboard -> Settings -> Webhooks** (Test Mode first):
+   - Set **Site URL** to your production Vercel URL (`https://folio-data-analysis-workbench.vercel.app` or your custom domain).
+   - Add **Redirect URLs**: `https://folio-data-analysis-workbench.vercel.app`, `https://folio-data-analysis-workbench.vercel.app/**`, and preview wildcard `https://*.vercel.app/**` (covering email verification & password recovery links).
+5. In **Supabase -> Authentication -> SMTP Settings (Custom SMTP — Required for Public Signup)**:
+   - Supabase's default built-in mailer is strictly rate-limited (`~2-4` emails/hour) and on restricted/default setups only delivers confirmation & password-reset emails reliably to Supabase team/organization addresses.
+   - Before allowing external users to sign up, enable **Custom SMTP** in Supabase (Resend, Postmark, AWS SES, SendGrid, or Brevo) with a verified sender domain (`noreply@yourdomain.com`), SPF/DKIM/DMARC records, and test both verification email delivery and password reset delivery.
+6. In **Razorpay Dashboard -> Settings -> Webhooks** (Test Mode first):
    - Webhook URL: `https://your-domain.vercel.app/api/billing/webhook`
    - Secret: matches `RAZORPAY_WEBHOOK_SECRET`
    - Events: `payment.captured`, `order.paid`, `refund.processed`
@@ -124,8 +129,10 @@ Never commit `.env` or `.env.local` to GitHub, and **never** expose server secre
 
 ## 5. Post-Deployment Verification Checklist
 
-1. `GET https://your-domain.vercel.app/api/health` returns `200 OK` with `"authMode": "supabase+postgres"` and `"razorpayMode": "test_or_sandbox"`.
-2. Sign up a test user in Supabase Auth -> confirm email -> sign in -> verify `folio_profiles` and `folio_subscriptions` rows are created in Supabase.
+1. `GET https://your-domain.vercel.app/api/health` returns `200 OK` with `"authMode": "supabase+postgres"`, `"frontendSupabaseEnvConfigured": true`, `"localAuthAllowed": false`, and `"razorpayMode": "test_or_sandbox"`.
+2. `GET https://your-domain.vercel.app/api/auth/config` returns `"supabaseConfigured": true` with your public URL & anon/publishable key only (`localAuthAllowed: false`).
+3. Verify `Login` and `Signup` screens show `Folio · Supabase PKCE Auth` and browser Network tab calls `https://<project>.supabase.co/auth/v1/signup` (NOT `/api/auth/signup`).
+4. Sign up a test user in Supabase Auth -> confirm email -> sign in -> verify `folio_profiles` and baseline `folio_subscriptions` (`plan_id='free'`, `status='active'`) rows are created in Supabase, and test Password Reset (`Forgot password?`) + Logout.
 3. Run a Folio AI query on `/ai` -> reload page (or hit another instance) -> confirm conversation, message, and decremented AI quota persist from Supabase.
 4. Complete a Razorpay **Test Mode** checkout -> verify order, invoice, subscription activation, and reload persistence.
 5. Verify `/api/admin/overview` (as an admin user whose `app_metadata.role = 'admin'`) shows `supabaseAdminConfigured: true` and `authSecretConfigured: true`.

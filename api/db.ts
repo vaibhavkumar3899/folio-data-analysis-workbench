@@ -31,3 +31,9 @@ export function assertDbRow<T>(
   }
   return result.data;
 }
+
+export function isUniqueViolationError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === '23505') return true;
+  return /duplicate key|unique constraint/i.test(error.message || '');
+}
